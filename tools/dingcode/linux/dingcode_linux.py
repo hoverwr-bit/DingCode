@@ -24,15 +24,21 @@ if str(ROOT) not in sys.path:
 
 import handoff
 from core.paths import data_home, env
-from core.guide import write_bundle
 from core.i18n import t as ui_text
 from core.layout import layout_callouts
-from core.redact import hits, redact_note
 from core.schema import normalize_note
 from core.sync import load_settings, publish_note
-from core.voice import transcribe
 
 PIN_TYPES = ("bug", "change", "question")
+
+
+def _enabled(feature):
+    return False
+
+
+def _require(feature):
+    print("%s needs DingCode Pro (current: community)." % feature, file=sys.stderr)
+    return False
 
 
 def write_png(width, height, rgb):
@@ -123,56 +129,6 @@ def capture_wayland(dest):
     return proc.returncode == 0 and Path(dest).exists()
 
 
-def ocr_boxes(png_bytes):
-    """Tesseract TSV boxes. Empty when the binary is missing."""
-    if not shutil.which("tesseract") or not png_bytes:
-        return []
-    proc = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng", "tsv"], input=png_bytes, capture_output=True)
-    if proc.returncode != 0:
-        return []
-    lines = proc.stdout.decode("utf-8", "replace").splitlines()
-    if len(lines) < 2:
-        return []
-    header = lines[0].split("\t")
-
-    def col(name):
-        return header.index(name) if name in header else -1
-
-    boxes = []
-    for line in lines[1:]:
-        parts = line.split("\t")
-        try:
-            text = parts[col("text")]
-            if not str(text).strip():
-                continue
-            boxes.append({
-                "x": int(float(parts[col("left")])),
-                "y": int(float(parts[col("top")])),
-                "w": int(float(parts[col("width")])),
-                "h": int(float(parts[col("height")])),
-                "text": text,
-            })
-        except (ValueError, IndexError):
-            continue
-    return boxes
-
-
-def face_boxes(png_path):
-    """Optional local command. Prints 'x y w h' lines. No network."""
-    cmd = (env("DINGCODE_FACE_CMD", "DINGAI_FACE_CMD", default="") or "").strip()
-    if not cmd or not png_path:
-        return []
-    proc = subprocess.run(cmd.split() + [str(png_path)], capture_output=True, text=True)
-    boxes = []
-    for line in (proc.stdout or "").splitlines():
-        parts = line.split()
-        if len(parts) < 4:
-            continue
-        try:
-            boxes.append({"x": int(float(parts[0])), "y": int(float(parts[1])), "w": int(float(parts[2])), "h": int(float(parts[3]))})
-        except ValueError:
-            continue
-    return boxes
 
 
 def ocr_png(png_bytes):
@@ -272,68 +228,17 @@ def build_note(pins, width, height, capture_ok, platform_extra=None):
 class Session:
     def __init__(self):
         self.pins = []
-        self.arrows = []
-        self.boxes = []
         self.pin_type = "bug"
         self.next_id = 1
-        self.drag_from = None
-        self.voice = None
-        self.voice_wav = ""
-        self.steps_on = False
-        self.steps = []
 
-    def start_voice(self):
-        if self.voice is not None or not shutil.which("arecord"):
-            return
-        handle = tempfile.NamedTemporaryFile(prefix="dingcode-voice-", suffix=".wav", delete=False)
-        self.voice_wav = handle.name
-        handle.close()
-        self.voice = subprocess.Popen(
-            ["arecord", "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", self.voice_wav],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-
-    def stop_voice(self):
-        proc = self.voice
-        self.voice = None
-        if proc is not None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        text = transcribe(self.voice_wav) if self.voice_wav else ""
-        if text and self.pins:
-            note = self.pins[-1].get("note") or ""
-            self.pins[-1]["note"] = (note + " " + text).strip()
-        return text
 
     def add_pin(self, x, y, note=""):
         anchor = atspi_at_point(x, y) or {"kind": "viewport", "dx": 0, "dy": 0}
         pin = {"id": self.next_id, "x": int(x), "y": int(y), "note": note, "ocr": "", "pin_type": self.pin_type, "anchor": anchor}
         self.next_id += 1
         self.pins.append(pin)
-        if self.steps_on:
-            shot = capture_x11(480, 320, max(0, int(x) - 240), max(0, int(y) - 160))
-            png = shot[2] if shot else b""
-            name = "step-%d.png" % (len(self.steps) + 1)
-            self.steps.append({"n": len(self.steps) + 1, "x_px": int(x), "y_px": int(y), "note": note or ("Pin at %d,%d" % (x, y)), "shot": name, "png": png})
-            pin["step"] = len(self.steps)
         return pin
 
-    def add_mark(self, kind, x0, y0, x1, y1):
-        if kind == "arrow":
-            self.arrows.append({
-                "id": self.next_id, "from_px": [int(x0), int(y0)], "to_px": [int(x1), int(y1)],
-                "color": "red", "width": 4,
-            })
-        else:
-            self.boxes.append({
-                "id": self.next_id,
-                "rect_px": [int(min(x0, x1)), int(min(y0, y1)), int(abs(x1 - x0)), int(abs(y1 - y0))],
-                "color": "red", "width": 4, "shape": "rect" if kind == "box" else "spotlight",
-            })
-        self.next_id += 1
 
     def export(self, out_dir):
         out = Path(out_dir)
@@ -353,35 +258,12 @@ class Session:
                 png = dest.read_bytes()
                 width, height = 0, 0
         note = build_note(self.pins, width, height, bool(png))
-        note["arrows"] = self.arrows
-        note["boxes"] = self.boxes
-        note["arrow_count"] = len(self.arrows)
-        note["box_count"] = len(self.boxes)
         settings = load_settings()
-        if settings.get("redact"):
-            boxes = [box for box in ocr_boxes(png) if hits(box.get("text") or "")] if png else []
-            if png:
-                (out / "anno-linux.png").write_bytes(png)
-                boxes.extend(face_boxes(out / "anno-linux.png"))
-            note, png = redact_note(note, png or None, boxes)
-            if png:
-                (out / "anno-linux.png").write_bytes(png)
-        if self.steps:
-            note["steps"] = [{key: value for key, value in step.items() if key != "png"} for step in self.steps]
-            write_bundle(out, self.steps)
         (out / "anno-linux.json").write_text(json.dumps(note, ensure_ascii=False, indent=2), encoding="utf-8")
         publish_note(note, png or None, settings)
         return note
 
 
-def notice_banner(path=None):
-    file = Path(path) if path else Path(data_home()) / "notices.json"
-    try:
-        data = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return ""
-    parts = [item.get("text") or "" for item in data.get("banners") or []]
-    return " · ".join(part for part in parts if part)
 
 
 def toolbar_title(pins=None, banner=""):
@@ -392,7 +274,7 @@ def toolbar_title(pins=None, banner=""):
 
 
 def run_toolbar():
-    """X11 toolbar. p then click drops a pin. a, r, and s take two clicks for an arrow, box, or spotlight. Esc exports."""
+    """X11 toolbar. p then click drops a pin. Esc exports."""
     lib = _x11()
     lib.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
     lib.XCreateSimpleWindow.restype = ctypes.c_ulong
@@ -411,7 +293,7 @@ def run_toolbar():
     screen = lib.XDefaultScreen(display)
     root = lib.XRootWindow(display, screen)
     window = lib.XCreateSimpleWindow(display, root, 40, 40, 720, 36, 1, 0, 0xFFFFFF)
-    banner = notice_banner()
+    banner = ""
     if banner:
         print(banner, file=sys.stderr)
     lib.XStoreName(display, window, toolbar_title(banner=banner).encode())
@@ -428,22 +310,14 @@ def run_toolbar():
         if kind == 4:  # ButtonPress. XButtonEvent on LP64: x, y, x_root, y_root at 64, 68, 72, 76.
             x = struct.unpack_from("i", event.raw, 64)[0]
             y = struct.unpack_from("i", event.raw, 68)[0]
-            if armed in ("pin", "arrow", "box", "spotlight"):
-                # x_root, y_root sit just after x, y in XButtonEvent
+            if armed == "pin":
                 xr = struct.unpack_from("i", event.raw, 72)[0]
                 yr = struct.unpack_from("i", event.raw, 76)[0]
-                if armed == "pin":
-                    session.add_pin(xr, yr)
-                    lib.XUngrabPointer(display, 0)
-                    armed = None
-                elif session.drag_from is None:
-                    session.drag_from = (xr, yr)
-                else:
-                    session.add_mark(armed, session.drag_from[0], session.drag_from[1], xr, yr)
-                    session.drag_from = None
-                    lib.XUngrabPointer(display, 0)
-                    armed = None
-                lib.XStoreName(display, window, toolbar_title(len(session.pins), notice_banner()).encode())
+                session.add_pin(xr, yr)
+                lib.XUngrabPointer(display, 0)
+                armed = None
+                cur_banner = ""
+                lib.XStoreName(display, window, toolbar_title(len(session.pins), cur_banner).encode())
                 lib.XFlush(display)
             elif 0 <= x <= 80:
                 armed = "pin"
@@ -463,29 +337,6 @@ def run_toolbar():
                 session.pin_type = "change"
             elif keysym in (ord("q"),):
                 session.pin_type = "question"
-            elif keysym in (ord("v"), ord("V")):
-                session.start_voice()
-            elif keysym in (ord("g"),):
-                session.steps_on = not session.steps_on
-        if kind == 3:  # KeyRelease
-            keysym = _keysym(lib, display, event)
-            if keysym in (ord("v"), ord("V")):
-                session.stop_voice()
-            elif keysym in (ord("a"),):
-                armed = "arrow"
-                session.drag_from = None
-                lib.XGrabPointer(display, root, 0, 1 << 2, 1, 1, 0, 0, 0)
-                lib.XFlush(display)
-            elif keysym in (ord("r"),):
-                armed = "box"
-                session.drag_from = None
-                lib.XGrabPointer(display, root, 0, 1 << 2, 1, 1, 0, 0, 0)
-                lib.XFlush(display)
-            elif keysym in (ord("s"),):
-                armed = "spotlight"
-                session.drag_from = None
-                lib.XGrabPointer(display, root, 0, 1 << 2, 1, 1, 0, 0, 0)
-                lib.XFlush(display)
     out = Path(data_home()) / "linux"
     note = session.export(out)
     lib.XCloseDisplay(display)
@@ -503,30 +354,12 @@ def _keysym(lib, display, event):
 
 
 def main(argv):
-    if len(argv) > 1 and argv[1] == "bridge":
-        from core.bridge import main as bridge_main
-        return bridge_main(argv[2:])
     if env("DINGCODE_UPDATE", "DINGAI_UPDATE") == "1":
         try:
             from core.update import check_update
             print(json.dumps(check_update()))
         except Exception as exc:
             print("update check skipped: %s" % exc, file=sys.stderr)
-    if len(argv) > 1 and argv[1] == "recheck":
-        if len(argv) < 6:
-            print("usage: dingcode_linux.py recheck before.png x y outdir", file=sys.stderr)
-            return 2
-        from core.diff import write_diff
-        out = Path(argv[5])
-        shot = capture_x11(480, 320, max(0, int(argv[3]) - 240), max(0, int(argv[4]) - 160))
-        if not shot:
-            print("capture failed", file=sys.stderr)
-            return 1
-        out.mkdir(parents=True, exist_ok=True)
-        after = out / "after.png"
-        after.write_bytes(shot[2])
-        print(json.dumps(write_diff(argv[2], after, out)))
-        return 0
     if "--check" in argv:
         print(json.dumps(capabilities()))
         return 0
@@ -540,11 +373,6 @@ def main(argv):
         print(note["pin_count"])
         return 0
     if os.environ.get("DISPLAY"):
-        try:
-            from core.bridge import serve_background
-            serve_background()
-        except Exception:
-            pass
         return run_toolbar()
     print("Set DISPLAY for the X11 session, or pass --check.", file=sys.stderr)
     return 1

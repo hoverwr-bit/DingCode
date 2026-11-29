@@ -20,5 +20,14 @@
   "steps": {"zh": "逐步记录", "en": "Record steps", "vi": "Ghi các bước"},
   "export": {"zh": "导出清单", "en": "Export checklist", "vi": "Xuất danh sách"},
   "note": {"zh": "备注:回车确认,Esc 跳过", "en": "Note: Return confirms, Esc skips", "vi": "Ghi chú: Enter xác nhận, Esc bỏ qua"},
-  "toolbar": {"zh": "DingCode  p 钉  g 步骤  按住 v 说话  Esc 完成", "en": "DingCode  p pin  g steps  hold v to speak  Esc done", "vi": "DingCode  p ghim  g các bước  giữ v để nói  Esc xong"}
+  "toolbar": {"zh": "DingCode  p 钉  g 步骤  按住 v 说话  Esc 完成", "en": "DingCode  p pin  g steps  hold v to speak  Esc done", "vi": "DingCode  p ghim  g các bước  giữ v để nói  Esc xong"},
+  "license.title": {"zh": "许可证", "en": "License", "vi": "Giấy phép"},
+  "license.community": {"zh": "社区版", "en": "Community", "vi": "Cộng đồng"},
+  "license.pro": {"zh": "专业版", "en": "Pro", "vi": "Chuyên nghiệp"},
+  "license.team": {"zh": "团队版", "en": "Team", "vi": "Nhóm"},
+  "license.install": {"zh": "安装许可证", "en": "Install license", "vi": "Cài giấy phép"},
+  "license.invalid": {"zh": "许可证密钥无效", "en": "Invalid license key", "vi": "Khóa giấy phép không hợp lệ"},
+  "license.expired": {"zh": "许可证已过期", "en": "License expired", "vi": "Giấy phép đã hết hạn"},
+  "license.upgrade": {"zh": "升级到专业版", "en": "Upgrade to Pro", "vi": "Nâng cấp lên Pro"},
+  "license.team_activation": {"zh": "需要团队席位激活", "en": "Team seat activation required", "vi": "Cần kích hoạt suất nhóm"}
 }

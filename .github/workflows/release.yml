@@ -12,20 +12,21 @@ jobs:
   ubuntu:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Pack the Python tools
         run: |
           mkdir -p dist
           tar -czf dist/dingcode-linux.tar.gz tools/dingcode
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dingcode-linux
           path: dist/dingcode-linux.tar.gz
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build DingCode.app
         run: bash tools/dingcode/macos/build.sh
       - name: Sign and notarize when Apple secrets are present
@@ -55,7 +56,7 @@ jobs:
           rm -f cert.p12 DingCode-mac.zip
       - name: Zip the app
         run: mkdir -p dist && ditto -c -k --keepParent tools/dingcode/macos/DingCode.app dist/DingCode-mac.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dingcode-mac
           path: dist/DingCode-mac.zip
@@ -63,8 +64,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
       - name: Publish DingCode
@@ -84,7 +85,7 @@ jobs:
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Select-Object -First 1
           & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD dist\win\DingCode.exe
           Remove-Item $pfx
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dingcode-windows
           path: dist/win
@@ -94,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
       - uses: softprops/action-gh-release@v2
