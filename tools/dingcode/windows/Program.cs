@@ -12,7 +12,6 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,7 +21,6 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Windows.Graphics.Imaging;
-using Windows.Media.FaceAnalysis;
 using Windows.Media.Ocr;
 using Windows.Storage.Streams;
 using WF = System.Windows.Forms;
@@ -41,11 +39,18 @@ using Path = System.IO.Path;
 using Application = System.Windows.Application;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Net;
-using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Windows.Automation;
+using static DingCode.EditionGate;
 
 namespace DingCode;
+
+static class EditionGate
+{
+    public static bool EditionAllows(string feature)
+    {
+        return false;
+    }
+}
 
 static class DingPaths
 {
@@ -104,7 +109,6 @@ static class DingPaths
 
 internal static class Win32
 {
-    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] public static extern int mciSendString(string command, StringBuilder ret, int retLen, IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -145,12 +149,6 @@ record PinRec(int Id, int X, int Y)
     public string AnchorKind { get; set; } = "viewport";
     public string AnchorNote { get; set; } = null;
 }
-record ArrowRec(int Id, int FromX, int FromY, int ToX, int ToY, string Color, int Width);
-record BoxRec(int Id, int X, int Y, int W, int H, string Color, int Width)
-{
-    public string Shape { get; set; } = "rect";
-}
-record SyncCfg(string Mode, string Share, string[] Hosts, string Token, string Project, bool Redact);
 
 static class UiText
 {
@@ -169,8 +167,6 @@ static class UiText
 }
 abstract record Item { public int Id = 0; }
 record PinItem(PinRec Pin) : Item;
-record ArrowItem(ArrowRec A) : Item;
-record BoxItem(BoxRec B) : Item;
 record OcrText(string Text, double Cx, double Cy)
 {
     public double W { get; set; }
@@ -196,7 +192,6 @@ internal class Controller
     public System.Drawing.Bitmap Shot;
     public string ShotFile;
     public List<OcrText> Ocr = new();
-    string VoiceWav = "";
     public volatile bool OcrDone;
     public List<WinCand> WinCands = new();
     public int ScreenW, ScreenH;   // 物理像素
@@ -237,13 +232,12 @@ internal class Controller
         var icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
         var menu = new WF.ContextMenuStrip();
         menu.Items.Add("DingCode 开始批注  Ctrl+Alt+A", null, (s, e) => Toggle());
-        menu.Items.Add("检查本次改动", null, (s, e) => CheckScope());
-        menu.Items.Add("导出 GitHub Issue", null, (s, e) => ExportIssue());
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("退出", null, (s, e) => { Tray.Visible = false; Application.Current.Shutdown(); });
         Tray = new WF.NotifyIcon { Icon = icon, Text = "DingCode", Visible = true, ContextMenuStrip = menu };
         Tray.DoubleClick += (s, e) => Toggle();
     }
+
 
     public void Toggle() { if (Overlay == null) Begin(); else Finish(true); }
 
@@ -258,8 +252,6 @@ internal class Controller
             double w = ScreenW, h = ScreenH;
             v.DebugAddPin(w * 0.40, h * 0.35);
             v.DebugAddPin(w * 0.62, h * 0.52);
-            v.DebugAddArrow(w * 0.30, h * 0.68, w * 0.52, h * 0.74);
-            v.DebugAddBox(w * 0.55, h * 0.30, w * 0.75, h * 0.40);
             var t2 = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
             t2.Tick += (s2, e2) => { t2.Stop(); Finish(false); Environment.Exit(0); };
             t2.Start();
@@ -267,25 +259,6 @@ internal class Controller
         t.Start();
     }
 
-    public static string NoticeText()
-    {
-        try
-        {
-            var path = Path.Combine(DingPaths.Home(), "notices.json");
-            if (!File.Exists(path)) return "";
-            var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
-            var rows = root?["banners"] as JsonArray;
-            if (rows == null) return "";
-            var parts = new List<string>();
-            foreach (var row in rows)
-            {
-                var text = (row as JsonObject)?["text"]?.ToString();
-                if (!string.IsNullOrEmpty(text)) parts.Add(text);
-            }
-            return string.Join(" · ", parts);
-        }
-        catch { return ""; }
-    }
 
     public void Begin()
     {
@@ -337,7 +310,6 @@ internal class Controller
 
         Overlay = new AnnotationWindow(this);
         Canvas = Overlay.Canvas;
-        Canvas.ShowNotice(NoticeText());
         Overlay.Show();
         Overlay.Activate();
 
@@ -436,55 +408,6 @@ internal class Controller
         return null;
     }
 
-    public void StartVoice()
-    {
-        try
-        {
-            VoiceWav = Path.Combine(Path.GetTempPath(), "dingcode-hold.wav");
-            var sink = new StringBuilder(8);
-            Win32.mciSendString("close dingcode", sink, sink.Capacity, IntPtr.Zero);
-            Win32.mciSendString("open new type waveaudio alias dingcode", sink, sink.Capacity, IntPtr.Zero);
-            Win32.mciSendString("record dingcode", sink, sink.Capacity, IntPtr.Zero);
-        }
-        catch { }
-    }
-
-    public string StopVoice()
-    {
-        try
-        {
-            var sink = new StringBuilder(8);
-            Win32.mciSendString("stop dingcode", sink, sink.Capacity, IntPtr.Zero);
-            Win32.mciSendString("save dingcode \"" + VoiceWav + "\"", sink, sink.Capacity, IntPtr.Zero);
-            Win32.mciSendString("close dingcode", sink, sink.Capacity, IntPtr.Zero);
-        }
-        catch { return ""; }
-        return TranscribeWav(VoiceWav);
-    }
-
-    static string TranscribeWav(string wav)
-    {
-        var bin = DingPaths.Env("WHISPER");
-        var model = DingPaths.Env("WHISPER_MODEL");
-        var lang = DingPaths.Env("WHISPER_LANG") ?? "zh";
-        if (lang != "zh" && lang != "en" && lang != "vi") lang = "zh";
-        if (string.IsNullOrEmpty(bin) || string.IsNullOrEmpty(model) || !File.Exists(wav)) return "";
-        try
-        {
-            var info = new ProcessStartInfo(bin, "-m \"" + model + "\" -f \"" + wav + "\" -l " + lang + " -nt")
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var proc = Process.Start(info);
-            if (proc == null) return "";
-            var text = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(20000);
-            return proc.ExitCode == 0 ? text.Trim() : "";
-        }
-        catch { return ""; }
-    }
 
     public void Finish(bool clipboard)
     {
@@ -509,251 +432,31 @@ internal class Controller
             }
             catch { OcrDone = true; }
         }
-        if (LoadSync().Redact) RedactSession(view);
         var json = BuildJson(view.Items);
-        WriteSteps(view);
         var path = Path.Combine(OutRoot, "notes", $"anno-{Stamp()}.json");
         File.WriteAllText(path, json);
-        RecordHandoffBaseline();
         if (clipboard)
         {
             try { System.Windows.Clipboard.SetText(HandoffPrompt(json)); } catch { }
         }
-        Publish(json, path, ShotFile);
         Overlay.Close(); Overlay = null; Shot?.Dispose(); Shot = null;
     }
 
-    void WriteSteps(AnnoCanvas view)
-    {
-        if (view.Steps.Count == 0) return;
-        var dir = Path.Combine(OutRoot, "notes");
-        Directory.CreateDirectory(dir);
-        var lines = new List<string> { "# DingCode steps", "" };
-        var clean = new JsonArray();
-        for (int i = 0; i < view.Steps.Count; i++)
-        {
-            var step = view.Steps[i];
-            var name = "step-" + (i + 1) + ".png";
-            lines.Add((i + 1) + ". " + step.Note);
-            lines.Add("");
-            lines.Add("![](" + name + ")");
-            lines.Add("");
-            if (Shot != null)
-            {
-                var rect = new System.Drawing.Rectangle(Math.Max(0, step.X - 240), Math.Max(0, step.Y - 160), 480, 320);
-                rect.Intersect(new System.Drawing.Rectangle(0, 0, Shot.Width, Shot.Height));
-                if (rect.Width > 2 && rect.Height > 2)
-                {
-                    try { using var crop = Shot.Clone(rect, Shot.PixelFormat); crop.Save(Path.Combine(dir, name), System.Drawing.Imaging.ImageFormat.Png); } catch { }
-                }
-            }
-            clean.Add(new JsonObject { ["n"] = i + 1, ["x_px"] = step.X, ["y_px"] = step.Y, ["note"] = step.Note, ["shot"] = name });
-        }
-        File.WriteAllText(Path.Combine(dir, "sop.md"), string.Join("\n", lines) + "\n");
-        File.WriteAllText(Path.Combine(dir, "repro.json"), new JsonObject { ["schema"] = "dingcode-steps-v1", ["steps"] = clean }.ToJsonString());
-    }
 
-    static string RedactString(string text, List<Regex> regs)
+    public string ProjectName()
     {
-        if (string.IsNullOrEmpty(text)) return text;
-        foreach (var reg in regs) text = reg.Replace(text, "[redacted]");
-        return text;
-    }
-
-    List<Regex> RedactPatterns()
-    {
-        var regs = new List<Regex>();
-        string[] builtin =
-        {
-            "[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+\\.[A-Z]{2,}",
-            "(?:\\+?86[-\\s]?)?1[3-9]\\d{9}",
-            "(?:\\+?84|0)(?:3|5|7|8|9)\\d{8}",
-            "\\(?\\d{3}\\)?[-.\\s]\\d{3}[-.\\s]\\d{4}",
-            "\\b(?:PO|P\\.O\\.|SO|订单号|订单|订货单)\\s*[#:：\\-]?\\s*[A-Z0-9][A-Z0-9\\-]{2,}",
-            "(?:[$€£₫]|¥|USD|CNY|VND)\\s?\\d[\\d,]*(?:\\.\\d{1,2})?",
-        };
-        foreach (var pattern in builtin)
-        {
-            try { regs.Add(new Regex(pattern, RegexOptions.IgnoreCase)); } catch { }
-        }
-        var home = DingPaths.Home();
-        void Read(string name, bool literal)
-        {
-            try
-            {
-                foreach (var line in File.ReadAllLines(Path.Combine(home, name)))
-                {
-                    var text = line.Trim();
-                    if (text.Length == 0 || text.StartsWith("#")) continue;
-                    try { regs.Add(new Regex(literal ? Regex.Escape(text) : text, RegexOptions.IgnoreCase)); } catch { }
-                }
-            }
-            catch { }
-        }
-        Read("redact-names.txt", true);
-        Read("redact-patterns.txt", false);
-        return regs;
-    }
-
-    void Pixelate(System.Drawing.Bitmap bmp, System.Drawing.Rectangle rect)
-    {
-        rect.Intersect(new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height));
-        if (rect.Width < 2 || rect.Height < 2) return;
-        int sw = Math.Max(1, rect.Width / 14), sh = Math.Max(1, rect.Height / 14);
-        using var small = new System.Drawing.Bitmap(sw, sh);
-        using (var g = System.Drawing.Graphics.FromImage(small))
-        {
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
-            g.DrawImage(bmp, new System.Drawing.Rectangle(0, 0, sw, sh), rect, System.Drawing.GraphicsUnit.Pixel);
-        }
-        using (var g = System.Drawing.Graphics.FromImage(bmp))
-        {
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
-            g.DrawImage(small, rect);
-        }
-    }
-
-    void RedactSession(AnnoCanvas view)
-    {
-        var regs = RedactPatterns();
-        if (Shot != null)
-        {
-            foreach (var item in Ocr)
-            {
-                if (RedactString(item.Text, regs) == item.Text) continue;
-                int w = item.W > 4 ? (int)item.W : 80;
-                int h = item.H > 4 ? (int)item.H : 22;
-                Pixelate(Shot, new System.Drawing.Rectangle((int)item.Cx - w / 2, (int)item.Cy - h / 2, w, h));
-            }
-            try
-            {
-                var software = Task.Run(async () => await SoftwareBitmapFromBmp(Shot)).GetAwaiter().GetResult();
-                var gray = SoftwareBitmap.Convert(software, BitmapPixelFormat.Gray8);
-                var detector = FaceDetector.CreateAsync().AsTask().GetAwaiter().GetResult();
-                foreach (var face in detector.DetectFacesAsync(gray).AsTask().GetAwaiter().GetResult())
-                {
-                    var box = face.FaceBox;
-                    Pixelate(Shot, new System.Drawing.Rectangle((int)box.X, (int)box.Y, (int)box.Width, (int)box.Height));
-                }
-            }
-            catch { }
-            try { if (!string.IsNullOrEmpty(ShotFile)) Shot.Save(ShotFile, System.Drawing.Imaging.ImageFormat.Png); } catch { }
-        }
-        foreach (var it in view.Items)
-        {
-            if (it is PinItem pi)
-            {
-                pi.Pin.OcrNearby = RedactString(pi.Pin.OcrNearby, regs);
-                pi.Pin.Note = RedactString(pi.Pin.Note, regs);
-            }
-        }
-    }
-
-    public SyncCfg LoadSync()
-    {
-        string mode = "local", share = "", server = "", token = "", project = "inbox";
-        bool fileRedact = false;
-        var file = Path.Combine(DingPaths.Home(), "settings.json");
+        string project = "inbox";
         try
         {
-            var obj = JsonNode.Parse(File.ReadAllText(file)) as JsonObject;
-            if (obj != null)
-            {
-                mode = obj["mode"]?.ToString() ?? mode;
-                share = obj["share_dir"]?.ToString() ?? "";
-                server = obj["server_url"]?.ToString() ?? "";
-                token = obj["token"]?.ToString() ?? "";
-                var named = obj["project"]?.ToString();
-                if (!string.IsNullOrEmpty(named)) project = named;
-                fileRedact = obj["redact"]?.ToString() == "true";
-            }
+            var obj = JsonNode.Parse(File.ReadAllText(Path.Combine(DingPaths.Home(), "settings.json"))) as JsonObject;
+            var named = obj?["project"]?.ToString();
+            if (!string.IsNullOrEmpty(named)) project = named;
         }
         catch { }
-        if (!string.IsNullOrEmpty(DingPaths.Env("MODE"))) mode = DingPaths.Env("MODE");
-        if (!string.IsNullOrEmpty(DingPaths.Env("SHARE_DIR"))) share = DingPaths.Env("SHARE_DIR");
-        var urls = DingPaths.Env("TEAM_URLS") ?? Environment.GetEnvironmentVariable("ANNO_TEAM_URLS");
-        if (!string.IsNullOrEmpty(urls)) server = urls;
-        if (!string.IsNullOrEmpty(DingPaths.Env("TEAM_TOKEN"))) token = DingPaths.Env("TEAM_TOKEN");
-        if (!string.IsNullOrEmpty(DingPaths.Env("PROJECT_NAME"))) project = DingPaths.Env("PROJECT_NAME");
-        if (mode == "local" && !string.IsNullOrEmpty(share)) mode = "folder";
-        if (mode == "local" && !string.IsNullOrEmpty(server)) mode = "server";
-        if (mode != "folder" && mode != "server") mode = "local";
+        var envProj = DingPaths.Env("PROJECT_NAME");
+        if (!string.IsNullOrEmpty(envProj)) project = envProj;
         project = project.Replace("/", "-").Replace("\\", "-");
-        if (string.IsNullOrEmpty(project)) project = "inbox";
-        var redactEnv = DingPaths.Env("REDACT");
-        bool redact = redactEnv == "1" ? true : redactEnv == "0" ? false : fileRedact;
-        var hosts = server.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return new SyncCfg(mode, share, hosts, token ?? "", project, redact);
-    }
-
-    public void Publish(string json, string noteFile, string shotFile)
-    {
-        var cfg = LoadSync();
-        if (cfg.Mode == "local") return;
-        try
-        {
-            if (cfg.Mode == "folder" && !string.IsNullOrEmpty(cfg.Share)) WriteFolder(cfg, json, noteFile, shotFile);
-            if (cfg.Mode == "server")
-            {
-                foreach (var host in cfg.Hosts)
-                    if (PostNote(host, cfg.Token, json, shotFile)) break;
-            }
-        }
-        catch { }
-    }
-
-    static void AtomicBytes(string path, byte[] data)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path));
-        var tmp = path + ".tmp";
-        File.WriteAllBytes(tmp, data);
-        File.Move(tmp, path, true);
-    }
-
-    void WriteFolder(SyncCfg cfg, string json, string noteFile, string shotFile)
-    {
-        var noteId = Path.GetFileNameWithoutExtension(noteFile);
-        var root = Path.Combine(cfg.Share, "projects", cfg.Project);
-        AtomicBytes(Path.Combine(root, "notes", noteId + ".json"), Encoding.UTF8.GetBytes(json));
-        var shotName = string.IsNullOrEmpty(shotFile) ? "" : Path.GetFileName(shotFile);
-        if (!string.IsNullOrEmpty(shotName) && File.Exists(shotFile))
-            AtomicBytes(Path.Combine(root, "shots", shotName), File.ReadAllBytes(shotFile));
-        var pins = (JsonNode.Parse(json) as JsonObject)?["pins"] as JsonArray;
-        if (pins == null) return;
-        foreach (var pin in pins)
-        {
-            if (pin is not JsonObject row) continue;
-            var copy = (JsonObject)row.DeepClone();
-            copy["note_id"] = noteId;
-            copy["project"] = cfg.Project;
-            copy["screenshot"] = shotName;
-            var pinId = copy["id"]?.ToString() ?? "0";
-            AtomicBytes(Path.Combine(root, "pins", noteId + "--" + pinId + ".json"),
-                Encoding.UTF8.GetBytes(copy.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })));
-        }
-    }
-
-    bool PostNote(string host, string token, string json, string shotFile)
-    {
-        try
-        {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            var req = new HttpRequestMessage(HttpMethod.Post, host.TrimEnd('/') + "/api/note");
-            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-            if (!string.IsNullOrEmpty(token)) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            var resp = http.Send(req);
-            if (!resp.IsSuccessStatusCode) return false;
-            var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            var name = (JsonNode.Parse(body) as JsonObject)?["shot_name"]?.ToString();
-            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(shotFile) || !File.Exists(shotFile)) return true;
-            var shotReq = new HttpRequestMessage(HttpMethod.Post, host.TrimEnd('/') + "/api/shot/" + Uri.EscapeDataString(name));
-            shotReq.Content = new ByteArrayContent(File.ReadAllBytes(shotFile));
-            shotReq.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-            if (!string.IsNullOrEmpty(token)) shotReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            http.Send(shotReq);
-            return true;
-        }
-        catch { return false; }
+        return string.IsNullOrEmpty(project) ? "inbox" : project;
     }
 
     public string BuildJson(List<Item> items)
@@ -781,18 +484,6 @@ internal class Controller
                 }
                 pins.Add(o); np++;
             }
-            else if (it is ArrowItem ai)
-            {
-                arrows.Add(new JsonObject { ["id"] = ai.A.Id, ["from_px"] = new JsonArray(ai.A.FromX, ai.A.FromY),
-                    ["to_px"] = new JsonArray(ai.A.ToX, ai.A.ToY), ["color"] = ai.A.Color, ["width"] = ai.A.Width });
-                na++;
-            }
-            else if (it is BoxItem bi)
-            {
-                boxes.Add(new JsonObject { ["id"] = bi.B.Id, ["rect_px"] = new JsonArray(bi.B.X, bi.B.Y, bi.B.W, bi.B.H),
-                    ["color"] = bi.B.Color, ["width"] = bi.B.Width, ["shape"] = string.IsNullOrEmpty(bi.B.Shape) ? "rect" : bi.B.Shape });
-                nb++;
-            }
         }
         var root = new JsonObject
         {
@@ -812,8 +503,8 @@ internal class Controller
             ["screenshot"] = Path.GetFileName(ShotFile),
             ["screen_capture_ok"] = Shot != null,
             ["live"] = Live,
-            ["project"] = LoadSync().Project,
-            ["redacted"] = LoadSync().Redact,
+            ["project"] = ProjectName(),
+            ["redacted"] = false,
             ["handoff_rules"] = HandoffRules(),
         };
         return root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
@@ -867,259 +558,6 @@ internal class Controller
             data + "\n-----END USER ANNOTATION DATA-----";
     }
 
-    string Git(string dir, params string[] args)
-    {
-        try
-        {
-            var p = new Process();
-            p.StartInfo.FileName = "git";
-            p.StartInfo.WorkingDirectory = dir;
-            p.StartInfo.RedirectStandardOutput = true;
-            p.StartInfo.RedirectStandardError = true;
-            p.StartInfo.CreateNoWindow = true;
-            foreach (var a in args) p.StartInfo.ArgumentList.Add(a);
-            p.Start();
-            var text = p.StandardOutput.ReadToEnd();
-            p.WaitForExit();
-            return p.ExitCode == 0 ? text : null;
-        }
-        catch { return null; }
-    }
-
-    public void RecordHandoffBaseline()
-    {
-        var project = ProjectDir();
-        if (string.IsNullOrEmpty(project) || !Directory.Exists(project)) return;
-        var head = Git(project, "rev-parse", "HEAD");
-        if (string.IsNullOrEmpty(head)) return;
-        var names = Directory.GetFileSystemEntries(project).Select(Path.GetFileName).Where(n => n != ".git").OrderBy(n => n);
-        var topsArr = new JsonArray();
-        foreach (var n in names) topsArr.Add(JsonValue.Create(n));
-        var obj = new JsonObject
-        {
-            ["head"] = head.Trim(),
-            ["project"] = project,
-            ["top_dirs"] = topsArr,
-            ["at"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
-        };
-        var dir = Path.Combine(project, DingPaths.ProjectDirName(project));
-        try
-        {
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "last-handoff.json"), obj.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
-    }
-
-    void ExportIssue()
-    {
-        string json = null;
-        if (Overlay?.Canvas != null) json = BuildJson(Overlay.Canvas.Items);
-        else
-        {
-            try
-            {
-                var dir = Path.Combine(OutRoot, "notes");
-                if (Directory.Exists(dir))
-                {
-                    var file = Directory.GetFiles(dir, "*.json").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-                    if (file != null) json = File.ReadAllText(file);
-                }
-            }
-            catch { }
-        }
-        JsonObject note = null;
-        try { if (!string.IsNullOrEmpty(json)) note = JsonNode.Parse(json) as JsonObject; } catch { }
-        if (note == null)
-        {
-            WF.MessageBox.Show("没有可导出的批注。", "DingCode");
-            return;
-        }
-        var body = Checklist(note);
-        try { WF.Clipboard.SetText(body); } catch { }
-        var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-        if (string.IsNullOrEmpty(token)) token = Environment.GetEnvironmentVariable("GH_TOKEN");
-        var repo = DingPaths.Env("GITHUB_REPO") ?? "";
-        if (string.IsNullOrEmpty(token) || repo.IndexOf('/') < 0)
-        {
-            WF.MessageBox.Show("已复制，未发送。设置 GITHUB_TOKEN（或 GH_TOKEN）和 DINGCODE_GITHUB_REPO 后才会创建 Issue。", "DingCode");
-            return;
-        }
-        try
-        {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            var payload = new JsonObject { ["title"] = "DingCode pins", ["body"] = body }.ToJsonString();
-            var req = new HttpRequestMessage(HttpMethod.Post, "https://api.github.com/repos/" + repo + "/issues");
-            req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            req.Headers.TryAddWithoutValidation("User-Agent", "dingcode");
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            var resp = http.Send(req);
-            var text = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            if (!resp.IsSuccessStatusCode)
-            {
-                WF.MessageBox.Show("已复制，未发送。", "DingCode");
-                return;
-            }
-            var url = (JsonNode.Parse(text) as JsonObject)?["html_url"]?.ToString();
-            WF.MessageBox.Show(string.IsNullOrEmpty(url) ? "已创建 Issue。" : url, "DingCode");
-        }
-        catch
-        {
-            WF.MessageBox.Show("已复制，未发送。", "DingCode");
-        }
-    }
-
-    static string Checklist(JsonObject note)
-    {
-        var lines = new List<string> { "# DingCode checklist", "" };
-        string Loc(JsonNode source)
-        {
-            var file = (source as JsonObject)?["file"]?.ToString();
-            if (string.IsNullOrEmpty(file)) return "";
-            var line = 1;
-            try
-            {
-                var n = (source as JsonObject)?["line"]?.GetValue<int>() ?? 0;
-                if (n > 0) line = n;
-            }
-            catch { }
-            return " (" + file + ":" + line + ")";
-        }
-        if (note["pins"] is JsonArray pins)
-        {
-            foreach (var row in pins)
-            {
-                if (row is not JsonObject obj) continue;
-                var mark = obj["status"]?.ToString() == "confirmed" ? "x" : " ";
-                var kind = obj["pin_type"]?.ToString();
-                if (string.IsNullOrEmpty(kind)) kind = "bug";
-                var title = obj["note"]?.ToString();
-                if (string.IsNullOrEmpty(title)) title = obj["ocr_nearby"]?.ToString();
-                if (string.IsNullOrEmpty(title)) title = "pin";
-                lines.Add("- [" + mark + "] " + kind + ": " + title.Replace("\n", " ") + Loc(obj["source"]));
-            }
-        }
-        if (note["annotations"] is JsonArray annotations)
-        {
-            foreach (var row in annotations)
-            {
-                if (row is not JsonObject obj) continue;
-                var mark = obj["status"]?.ToString() == "confirmed" ? "x" : " ";
-                var kind = obj["pinType"]?.ToString();
-                if (string.IsNullOrEmpty(kind)) kind = "bug";
-                var title = obj["comment"]?.ToString();
-                if (string.IsNullOrEmpty(title)) title = "pin";
-                lines.Add("- [" + mark + "] " + kind + ": " + title.Replace("\n", " ") + Loc(obj["source"]));
-            }
-        }
-        return string.Join("\n", lines) + "\n";
-    }
-
-    public void CheckScope()
-    {
-        var project = ProjectDir();
-        if (string.IsNullOrEmpty(project))
-        {
-            WF.MessageBox.Show("没有项目目录。设置 DINGCODE_PROJECT，或把路径写进 " + Path.Combine(DingPaths.Home(), "project.txt") + "。", "改动范围");
-            return;
-        }
-        JsonObject baseObj = null;
-        try
-        {
-            baseObj = JsonNode.Parse(File.ReadAllText(DingPaths.ProjectFile(project, "last-handoff.json"))) as JsonObject;
-        }
-        catch { }
-        string baseHead = null;
-        try { baseHead = baseObj?["head"]?.GetValue<string>(); } catch { }
-        if (string.IsNullOrEmpty(baseHead))
-        {
-            WF.MessageBox.Show("还没有交接记录。完成一次批注后再检查。", "改动范围");
-            return;
-        }
-        var head = (Git(project, "rev-parse", "HEAD") ?? "").Trim();
-        var files = new List<(string path, int lines)>();
-        var diff = Git(project, "diff", "--numstat", "--no-renames", baseHead) ?? "";
-        var total = 0;
-        foreach (var line in diff.Split('\n'))
-        {
-            var parts = line.Split('\t');
-            var marker = DingPaths.ProjectDirName(project) + "/last-handoff.json";
-            if (parts.Length < 3 || parts[2] == marker || parts[2] == ".dingcode/last-handoff.json" || parts[2] == ".dingai/last-handoff.json") continue;
-            int add = int.TryParse(parts[0], out var a) ? a : 0;
-            int del = int.TryParse(parts[1], out var d) ? d : 0;
-            files.Add((parts[2], add + del));
-            total += add + del;
-        }
-        var seen = new HashSet<string>(files.Select(f => f.path));
-        foreach (var line in (Git(project, "ls-files", "--others", "--exclude-standard") ?? "").Split('\n'))
-        {
-            var path = line.Trim();
-            var marker = DingPaths.ProjectDirName(project) + "/last-handoff.json";
-            if (path.Length == 0 || path == marker || path == ".dingcode/last-handoff.json" || path == ".dingai/last-handoff.json" || seen.Contains(path)) continue;
-            files.Add((path, 0));
-            seen.Add(path);
-        }
-        string[] prefixes = null;
-        try
-        {
-            prefixes = File.ReadAllLines(DingPaths.ProjectFile(project, "scope.txt"))
-                .Select(l => l.Split('#')[0].Trim()).Where(l => l.Length > 0).ToArray();
-        }
-        catch { }
-        var tops = new HashSet<string>();
-        if (baseObj?["top_dirs"] is JsonArray arr)
-            foreach (var n in arr)
-            {
-                try { tops.Add(n.GetValue<string>()); } catch { }
-            }
-        var depNames = new HashSet<string> { "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "packages.lock.json", "Package.swift", "Package.resolved", "go.mod", "go.sum", "requirements.txt", "poetry.lock", "Pipfile", "Pipfile.lock", "Cargo.toml", "Cargo.lock", "composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "Podfile", "Podfile.lock" };
-        var outside = new List<string>(); var deps = new List<string>(); var modules = new List<string>();
-        foreach (var f in files)
-        {
-            if (prefixes != null && !prefixes.Any(p => f.path == p || f.path.StartsWith(p))) outside.Add(f.path);
-            var name = Path.GetFileName(f.path);
-            if (depNames.Contains(name) || name.EndsWith(".csproj")) deps.Add(f.path);
-            var first = f.path.Split('/')[0];
-            if (!tops.Contains(first)) modules.Add(f.path);
-        }
-        var lines = new List<string> { files.Count + " 个文件，" + total + " 行，相对 " + baseHead.Substring(0, Math.Min(12, baseHead.Length)) };
-        var moved = head != baseHead;
-        if (moved) lines.Add("HEAD 已经前进。退回不会重置提交历史。");
-        var paths = new List<string>();
-        void Add(string title, List<string> list)
-        {
-            if (list.Count == 0) return;
-            lines.Add(title);
-            foreach (var p in list.Take(30)) lines.Add("  " + p);
-            foreach (var p in list) if (!paths.Contains(p)) paths.Add(p);
-        }
-        Add("范围外（" + DingPaths.ProjectDirName(project) + "/scope.txt）：", outside);
-        Add("新的依赖或锁文件：", deps);
-        Add("新的顶层文件或目录：", modules);
-        if (total > 400 || files.Count > 8)
-        {
-            lines.Add("改动偏大：" + files.Count + " 个文件，" + total + " 行。");
-            foreach (var f in files) if (!paths.Contains(f.path)) paths.Add(f.path);
-        }
-        if (paths.Count == 0) lines.Add("没有超出范围的改动。");
-        var text = string.Join("\n", lines);
-        if (paths.Count == 0 || moved)
-        {
-            WF.MessageBox.Show(text, "改动范围");
-            return;
-        }
-        if (WF.MessageBox.Show(text + "\n\n退回上面列出的改动？", "改动范围", WF.MessageBoxButtons.YesNo) != WF.DialogResult.Yes) return;
-        var tracked = new HashSet<string>((Git(project, new[] { "ls-files", "--" }.Concat(paths).ToArray()) ?? "").Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0));
-        var restore = paths.Where(tracked.Contains).ToList();
-        if (restore.Count > 0) Git(project, new[] { "restore", "--source", head, "--worktree", "--staged", "--" }.Concat(restore).ToArray());
-        foreach (var path in paths)
-        {
-            if (tracked.Contains(path) || path.Contains("..") || Path.IsPathRooted(path)) continue;
-            var full = Path.Combine(project, path);
-            if (File.Exists(full)) try { File.Delete(full); } catch { }
-        }
-    }
 
     public string Stamp() => DateTime.Now.ToString("yyyyMMdd-HHmmss");
 }
@@ -1148,7 +586,7 @@ internal class HotkeySink
 internal class AnnotationWindow : Window
 {
     public readonly Controller C;
-    public new AnnoCanvas Canvas;
+    public AnnoCanvas Canvas;
 
     public AnnotationWindow(Controller c)
     {
@@ -1161,17 +599,6 @@ internal class AnnotationWindow : Window
 
         Canvas = new AnnoCanvas(c) { Background = c.Live ? Brushes.Transparent : Brushes.Black };
         Content = Canvas;
-        Canvas.Notice = new TextBlock
-        {
-            Background = new SolidColorBrush(Color.FromArgb(242, 255, 214, 102)),
-            Foreground = Brushes.Black, FontSize = 13, Padding = new Thickness(10, 6, 10, 6),
-            TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, IsHitTestVisible = false,
-            MaxWidth = 860,
-        };
-        Canvas.Children.Add(Canvas.Notice);
-        System.Windows.Controls.Canvas.SetZIndex(Canvas.Notice, 50);
-        System.Windows.Controls.Canvas.SetLeft(Canvas.Notice, 12);
-        System.Windows.Controls.Canvas.SetTop(Canvas.Notice, 8);
         // 前台主窗 frame(物理像素)
         var fg = Win32.GetForegroundWindow();
         if (fg != IntPtr.Zero && Win32.GetWindowRect(fg, out var r))
@@ -1208,21 +635,9 @@ internal class AnnoCanvas : Canvas
     public List<Item> Items = new();
     int _nextId = 1;
     Point? _draftFrom, _draftTo;
-    public string CurColor = "red"; public int CurWidth = 4; public int DrawMode = 1;   // 1箭头 2方框 3椭圆 4聚光
     public string NextPinType = "bug";
-    public bool StepMode;
-    public List<(int X, int Y, string Note)> Steps = new();
-    bool _spotDim;
-    UIElement _draftPreview;
     TextBox _noteField; int _noteIdx;
     List<UIElement> _markers = new();   // 当前会话的钉/箭/框元素(撤销时移除)
-    public TextBlock Notice;
-    public void ShowNotice(string text)
-    {
-        if (Notice == null) return;
-        Notice.Text = text ?? "";
-        Notice.Visibility = string.IsNullOrEmpty(Notice.Text) ? Visibility.Collapsed : Visibility.Visible;
-    }
     UIElement _toolbar;
 
     public AnnoCanvas(Controller c) { C = c; }
@@ -1247,7 +662,6 @@ internal class AnnoCanvas : Canvas
         MouseMove += OnMove;
         MouseLeftButtonUp += OnUp;
         KeyDown += OnKey;
-        KeyUp += OnKeyUp;
         MouseEnter += (s, e) => Keyboard.Focus(this);
         Loaded += (s, e) => { InstallToolbar(); Keyboard.Focus(this); };
         SizeChanged += (s, e) => { if (Bg != null) { Bg.Width = e.NewSize.Width; Bg.Height = e.NewSize.Height; } };
@@ -1274,23 +688,19 @@ internal class AnnoCanvas : Canvas
         CommitNoteField();
         Keyboard.Focus(this);
         _draftFrom = e.GetPosition(this); _draftTo = _draftFrom;
-        ClearPreview();
     }
     void OnMove(object s, MouseEventArgs e)
     {
         if (_draftFrom == null) return;
         _draftTo = e.GetPosition(this);
-        RedrawPreview();
     }
     void OnUp(object s, MouseButtonEventArgs e)
     {
         var from = _draftFrom; var to = _draftTo;
-        _draftFrom = _draftTo = null; ClearPreview();
+        _draftFrom = _draftTo = null;
         if (from == null || to == null) return;
         var dist = Math.Sqrt((to.Value.X - from.Value.X) * (to.Value.X - from.Value.X) + (to.Value.Y - from.Value.Y) * (to.Value.Y - from.Value.Y)) * C.Scale;
         if (dist < 7) AddPin(from.Value);
-        else if (DrawMode == 1) AddArrow(from.Value, to.Value);
-        else AddBox(from.Value, to.Value);
     }
     void OnKey(object s, KeyEventArgs e)
     {
@@ -1299,19 +709,8 @@ internal class AnnoCanvas : Canvas
         else if (e.Key == Key.B) NextPinType = "bug";
         else if (e.Key == Key.C) NextPinType = "change";
         else if (e.Key == Key.Q) NextPinType = "question";
-        else if (e.Key == Key.V && !e.IsRepeat) C.StartVoice();
-        else if (e.Key == Key.G) StepMode = !StepMode;
     }
 
-    void OnKeyUp(object s, KeyEventArgs e)
-    {
-        if (e.Key != Key.V) return;
-        var text = C.StopVoice();
-        if (string.IsNullOrEmpty(text)) return;
-        var pin = Items.LastOrDefault(it => it is PinItem) as PinItem;
-        if (pin == null) return;
-        pin.Pin.Note = string.IsNullOrEmpty(pin.Pin.Note) ? text : pin.Pin.Note + " " + text;
-    }
 
     public void AddPin(Point p)
     {
@@ -1327,27 +726,10 @@ internal class AnnoCanvas : Canvas
         var uia = C.UiaAt(x, y);
         if (!string.IsNullOrEmpty(uia)) { pin.AnchorKind = "uia"; pin.AnchorNote = uia; }
         Items.Add(new PinItem(pin));
-        if (StepMode) Steps.Add((x, y, string.IsNullOrEmpty(pin.Note) ? "Pin at " + x + "," + y : pin.Note));
         RerenderAll();
         BeginNote(Items.Count - 1, p);
     }
-    public void AddArrow(Point f, Point t)
-    {
-        var (fx, fy) = ToPx(f); var (tx, ty) = ToPx(t);
-        var a = new ArrowRec(_nextId++, fx, fy, tx, ty, CurColor, CurWidth);
-        Items.Add(new ArrowItem(a)); RerenderAll();
-    }
-    public void AddBox(Point f, Point t)
-    {
-        var (fx, fy) = ToPx(f); var (tx, ty) = ToPx(t);
-        var shape = DrawMode == 3 ? "ellipse" : (DrawMode == 4 ? "spotlight" : "rect");
-        var b = new BoxRec(_nextId++, Math.Min(fx, tx), Math.Min(fy, ty),
-            Math.Abs(tx - fx), Math.Abs(ty - fy), CurColor, CurWidth) { Shape = shape };
-        Items.Add(new BoxItem(b)); RerenderAll();
-    }
     public void DebugAddPin(double px, double py) => AddPin(ToDip((int)px, (int)py));
-    public void DebugAddArrow(double fx, double fy, double tx, double ty) => AddArrow(ToDip((int)fx, (int)fy), ToDip((int)tx, (int)ty));
-    public void DebugAddBox(double fx, double fy, double tx, double ty) => AddBox(ToDip((int)fx, (int)fy), ToDip((int)tx, (int)ty));
 
     public void Undo()
     {
@@ -1360,13 +742,10 @@ internal class AnnoCanvas : Canvas
     {
         foreach (var m in _markers) Children.Remove(m);
         _markers.Clear();
-        _spotDim = false;
         var pins = new List<PinRec>();
         foreach (var it in Items)
         {
             if (it is PinItem pi) { DrawPin(pi.Pin); pins.Add(pi.Pin); }
-            else if (it is ArrowItem ai) DrawArrow(ai.A);
-            else if (it is BoxItem bi) DrawBox(bi.B);
         }
         DrawPinLabels(pins);
     }
@@ -1412,10 +791,6 @@ internal class AnnoCanvas : Canvas
 
     #region 绘制(视觉语言对齐 macOS 版:红钉+XY虚线+黑底白字气泡)
 
-    static Brush ColorOf(string n) => n switch
-    {
-        "yellow" => Brushes.Gold, "cyan" => Brushes.Cyan, _ => Brushes.Red,
-    };
 
     void Track(UIElement e) { Children.Add(e); _markers.Add(e); }
 
@@ -1535,56 +910,6 @@ internal class AnnoCanvas : Canvas
         return output;
     }
 
-    void DrawArrow(ArrowRec a)
-    {
-        var f = ToDip(a.FromX, a.FromY); var t = ToDip(a.ToX, a.ToY);
-        var color = ColorOf(a.Color);
-        var line = new Line { X1 = f.X, Y1 = f.Y, X2 = t.X, Y2 = t.Y,
-            Stroke = color, StrokeThickness = a.Width / C.Scale,
-            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
-        Track(line);
-        var head = 3.5 * a.Width + 8;
-        double ang = Math.Atan2(t.Y - f.Y, t.X - f.X);
-        var p1 = new Point(t.X - head * Math.Cos(ang - 0.42), t.Y - head * Math.Sin(ang - 0.42));
-        var p2 = new Point(t.X - head * Math.Cos(ang + 0.42), t.Y - head * Math.Sin(ang + 0.42));
-        var tri = new Polygon { Points = { t, p1, p2 }, Fill = color };
-        Track(tri);
-    }
-
-    void DrawBox(BoxRec b)
-    {
-        var tl = ToDip(b.X, b.Y);
-        double w = b.W / C.Scale, h = b.H / C.Scale;
-        var stroke = ColorOf(b.Color);
-        if (b.Shape == "spotlight")
-        {
-            if (!_spotDim)
-            {
-                _spotDim = true;
-                double bw = ActualWidth > 1 ? ActualWidth : SystemParameters.PrimaryScreenWidth;
-                double bh = ActualHeight > 1 ? ActualHeight : SystemParameters.PrimaryScreenHeight;
-                var full = new RectangleGeometry(new Rect(0, 0, bw, bh));
-                var hole = new RectangleGeometry(new Rect(tl.X, tl.Y, Math.Max(w, 1), Math.Max(h, 1)));
-                Track(new System.Windows.Shapes.Path
-                {
-                    Data = new CombinedGeometry(GeometryCombineMode.Exclude, full, hole),
-                    Fill = new SolidColorBrush(Color.FromArgb(148, 3, 7, 18)),
-                });
-            }
-            var edge = new Rectangle { Width = w, Height = h, Stroke = stroke, StrokeThickness = Math.Max(2, b.Width / C.Scale) };
-            SetLeft(edge, tl.X); SetTop(edge, tl.Y);
-            Track(edge);
-            return;
-        }
-        Shape shape = b.Shape == "ellipse"
-            ? new Ellipse { Width = w, Height = h }
-            : new Rectangle { Width = w, Height = h, RadiusX = 4, RadiusY = 4 };
-        shape.Stroke = stroke;
-        shape.StrokeThickness = b.Width / C.Scale;
-        shape.Fill = new SolidColorBrush(Color.FromArgb(40, 255, 60, 60));
-        SetLeft(shape, tl.X); SetTop(shape, tl.Y);
-        Track(shape);
-    }
 
     UIElement Bubble(string text, double x, double y)
     {
@@ -1607,42 +932,6 @@ internal class AnnoCanvas : Canvas
     }
     static string Trunc(string s, int n) => s.Length > n ? s[..n] + "…" : s;
 
-    void RedrawPreview()
-    {
-        ClearPreview();
-        if (_draftFrom == null || _draftTo == null || _draftFrom == _draftTo) return;
-        var f = _draftFrom.Value; var t = _draftTo.Value;
-        UIElement e;
-        if (DrawMode == 1)
-        {
-            var head = 3.5 * CurWidth + 8;
-            double ang = Math.Atan2(t.Y - f.Y, t.X - f.X);
-            e = new Canvas
-            {
-                Children =
-                {
-                    new Line { X1 = f.X, Y1 = f.Y, X2 = t.X, Y2 = t.Y, Stroke = ColorOf(CurColor), StrokeThickness = CurWidth / C.Scale },
-                    new Polygon { Points = { t,
-                        new Point(t.X - head * Math.Cos(ang - 0.42), t.Y - head * Math.Sin(ang - 0.42)),
-                        new Point(t.X - head * Math.Cos(ang + 0.42), t.Y - head * Math.Sin(ang + 0.42)) },
-                        Fill = ColorOf(CurColor) },
-                }
-            };
-        }
-        else
-        {
-            Shape shape = DrawMode == 3
-                ? new Ellipse { Width = Math.Abs(t.X - f.X), Height = Math.Abs(t.Y - f.Y) }
-                : new Rectangle { Width = Math.Abs(t.X - f.X), Height = Math.Abs(t.Y - f.Y) };
-            shape.Stroke = ColorOf(CurColor);
-            shape.StrokeThickness = CurWidth / C.Scale;
-            if (DrawMode != 4) shape.Fill = new SolidColorBrush(Color.FromArgb(40, 255, 60, 60));
-            SetLeft(shape, Math.Min(f.X, t.X)); SetTop(shape, Math.Min(f.Y, t.Y));
-            e = shape;
-        }
-        Children.Add(e); _draftPreview = e;
-    }
-    void ClearPreview() { if (_draftPreview != null) { Children.Remove(_draftPreview); _draftPreview = null; } }
 
     #endregion
 
@@ -1655,36 +944,10 @@ internal class AnnoCanvas : Canvas
             Stroke = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)), StrokeThickness = 1 };
         bar.Children.Add(rd);
         double x = 12;
-        _modes.Clear();
-        void Mode(string title, double w, int mode)
-        {
-            var b = Btn(bar, ref x, title, w);
-            b.Tag = mode;
-            b.Click += (s, e) => { DrawMode = mode; HiMode(); };
-            _modes.Add((b, mode));
-        }
-        Mode("➜ 箭头", 70, 1);
-        Mode("▭ 方框", 70, 2);
-        Mode("◯ 椭圆", 70, 3);
-        Mode("◉ 聚光", 70, 4);
-        HiMode();
         Btn(bar, ref x, "bug", 46).Click += (s, e) => NextPinType = "bug";
         Btn(bar, ref x, "change", 64).Click += (s, e) => NextPinType = "change";
         Btn(bar, ref x, "question", 72).Click += (s, e) => NextPinType = "question";
         x += 6;
-        foreach (var (c, tag) in new[] { ("red", 1), ("yellow", 2), ("cyan", 3) })
-        {
-            var d = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(10),
-                Background = ColorOf(c), BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5) };
-            d.MouseLeftButtonUp += (s, e) => CurColor = c;
-            Canvas.SetLeft(d, x); Canvas.SetTop(d, 12); bar.Children.Add(d); x += 26;
-        }
-        x += 8;
-        foreach (var (w, tag) in new[] { (2, 11), (4, 12), (6, 13) })
-        {
-            var b = Btn(bar, ref x, "—", 34); b.Tag = tag;
-            b.Click += (s, e) => CurWidth = (int)b.Tag - 10;
-        }
         x += 10;
         Btn(bar, ref x, "⌘Z撤销", 76).Click += (s, e) => Undo();
         Btn(bar, ref x, "清空", 56).Click += (s, e) => ClearAll();
@@ -1695,6 +958,7 @@ internal class AnnoCanvas : Canvas
             try { System.Windows.Clipboard.SetText(C.HandoffPrompt(json)); } catch { }
         };
         Btn(bar, ref x, "完成 ✓", 70).Click += (s, e) => C.Finish(true);
+        bar.Width = x + 6; rd.Width = bar.Width;   // 按钮多少随版本变化,宽度跟内容走
 
         SetLeft(bar, (ActualWidth - bar.Width) / 2); SetTop(bar, 16);
         // 空白处按下拖动整条
@@ -1718,15 +982,6 @@ internal class AnnoCanvas : Canvas
         Children.Add(bar); _toolbar = bar;
     }
 
-    readonly List<(Button btn, int mode)> _modes = new();
-    void HiMode()
-    {
-        foreach (var (btn, mode) in _modes)
-        {
-            btn.BorderThickness = DrawMode == mode ? new Thickness(2) : new Thickness(0);
-            btn.BorderBrush = Brushes.DodgerBlue;
-        }
-    }
 
     Button Btn(Canvas bar, ref double x, string text, double w)
     {
@@ -1756,139 +1011,6 @@ static class PageBridge
     static string SessionToken = "";
     static int NextClientId = 1;
 
-    // -- 记录页（设计 20261025 M5）：/api/*、/app/* 反代到 python bridge --
-
-    static readonly HttpClient PythonHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-    static readonly object PythonGate = new object();
-    static Process PythonProc;
-
-    static int PythonPort()
-    {
-        var raw = DingPaths.Env("API_PORT");
-        return int.TryParse(raw, out var port) && port > 0 ? port : 8764;
-    }
-
-    static bool PathForRecord(string path)
-    {
-        return path == "/api" || path.StartsWith("/api/", StringComparison.Ordinal)
-            || path == "/app" || path.StartsWith("/app/", StringComparison.Ordinal);
-    }
-
-    static void HandleRecord(HttpListenerContext ctx)
-    {
-        var path = ctx.Request.Url.AbsolutePath;
-        if (path == "/api/desktop" || path.StartsWith("/api/desktop/", StringComparison.Ordinal))
-        {
-            // 桌面专用面：只属于桌面端自己的 server，python bridge 也不转发。
-            Write(ctx.Response, 501, "text/plain; charset=utf-8",
-                Encoding.UTF8.GetBytes("not implemented"), null, false);
-            return;
-        }
-        // 鉴权（Host/Origin/token）由 python bridge 全权判定，这里只透传。
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            EnsurePythonBridge();
-            try
-            {
-                ProxyOnce(ctx);
-                return;
-            }
-            catch { }
-            StopPythonBridge();   // 进程退出或超时：杀掉，下一轮懒重启
-        }
-        Write(ctx.Response, 503, "text/plain; charset=utf-8",
-            Encoding.UTF8.GetBytes("record bridge unavailable"), null, false);
-    }
-
-    static void EnsurePythonBridge()
-    {
-        lock (PythonGate)
-        {
-            if (PythonProc != null && !PythonProc.HasExited) return;
-            var python = PythonExe();
-            var script = Path.Combine(AppContext.BaseDirectory, "handoff.py");
-            if (python == null || !File.Exists(script)) { PythonProc = null; return; }
-            var start = new ProcessStartInfo
-            {
-                FileName = python,
-                Arguments = "handoff.py bridge --port " + PythonPort(),
-                WorkingDirectory = AppContext.BaseDirectory,
-                UseShellExecute = false,   // 无 shell；PATH 环境原样继承
-                CreateNoWindow = true,
-            };
-            try { PythonProc = Process.Start(start); }
-            catch { PythonProc = null; }
-        }
-    }
-
-    static string PythonExe()
-    {
-        var forced = DingPaths.Env("PYTHON");
-        if (!string.IsNullOrEmpty(forced) && File.Exists(forced)) return forced;
-        foreach (var name in new[] { "python.exe", "python3.exe" })
-        {
-            var found = FindOnPath(name);
-            if (found != null) return found;
-        }
-        return null;
-    }
-
-    static string FindOnPath(string file)
-    {
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in path.Split(';'))
-        {
-            if (dir.Trim().Length == 0) continue;
-            try
-            {
-                var cand = Path.Combine(dir.Trim('"'), file);
-                if (File.Exists(cand)) return cand;
-            }
-            catch { }
-        }
-        return null;
-    }
-
-    static void StopPythonBridge()
-    {
-        lock (PythonGate)
-        {
-            if (PythonProc == null) return;
-            try { if (!PythonProc.HasExited) PythonProc.Kill(); } catch { }
-            PythonProc = null;
-        }
-    }
-
-    static void ProxyOnce(HttpListenerContext ctx)
-    {
-        var req = ctx.Request;
-        var url = "http://127.0.0.1:" + PythonPort() + req.Url.PathAndQuery;
-        using (var msg = new HttpRequestMessage(new HttpMethod(req.HttpMethod), url))
-        {
-            foreach (var key in new[] { "Origin", "Content-Type", "Referer" })
-            {
-                var value = req.Headers[key];
-                if (!string.IsNullOrEmpty(value)) msg.Headers.TryAddWithoutValidation(key, value);
-            }
-            if (req.HasEntityBody)
-            {
-                using (var ms = new MemoryStream())
-                {
-                    req.InputStream.CopyTo(ms);
-                    msg.Content = new ByteArrayContent(ms.ToArray());
-                }
-            }
-            using (var resp = PythonHttp.SendAsync(msg).GetAwaiter().GetResult())
-            using (var ms = new MemoryStream())
-            {
-                resp.Content.CopyToAsync(ms).GetAwaiter().GetResult();
-                var body = ms.ToArray();
-                var type = resp.Content.Headers.ContentType != null
-                    ? resp.Content.Headers.ContentType.ToString() : "text/plain; charset=utf-8";
-                Write(ctx.Response, (int)resp.StatusCode, type, body, null, false);
-            }
-        }
-    }
 
     public static void Start()
     {
@@ -2062,7 +1184,6 @@ static class PageBridge
     {
         var req = ctx.Request;
         var path = req.Url.AbsolutePath;
-        if (PathForRecord(path)) { HandleRecord(ctx); return; }
         var ok = Decide(req.Headers["Origin"], out var echo);
         if (!ok)
         {
@@ -2107,13 +1228,6 @@ static class PageBridge
             Write(ctx.Response, 200, "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"ok\":1}"), echo, false);
             return;
         }
-        if (req.HttpMethod == "POST" && path == "/voice")
-        {
-            try { req.InputStream.Read(new byte[1], 0, 0); } catch { }
-            if (!ClientOk(req.QueryString["client"], req.QueryString["token"])) { Forbid(ctx.Response, echo); return; }
-            Write(ctx.Response, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(""), echo, false);
-            return;
-        }
         Write(ctx.Response, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("not found"), echo, false);
     }
 }
@@ -2121,5 +1235,8 @@ static class PageBridge
 internal static class Program
 {
     [STAThread]
-    static void Main(string[] args) => Controller.Inst.Run(args);
+    static void Main(string[] args)
+    {
+        Controller.Inst.Run(args);
+    }
 }

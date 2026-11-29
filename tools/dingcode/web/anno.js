@@ -12,9 +12,9 @@
   window.ANNO_V7 = true; /* v7.9.1（261008）：修复防重入锁——原只检查不赋值，二次注入=双实例同 id 打架 */
   if (new URLSearchParams(location.search).get('qa') === '1') return;
   var LS_KEY = 'anno-v7:' + location.pathname;
-  var mode = false, annos = [], seq = 0, me = 'admin', stepMode = false;
+  var mode = false, annos = [], seq = 0, me = 'admin';
   /* @i18n-start */
-  var STRINGS = {"unlock":{"zh":"开启 DingCode","en":"Enable DingCode","vi":"Bật DingCode"},"add":{"zh":"添加批注","en":"Add pin","vi":"Thêm ghim"},"edit":{"zh":"编辑批注","en":"Edit pin","vi":"Sửa ghim"},"save":{"zh":"保存","en":"Save","vi":"Lưu"},"cancel":{"zh":"取消","en":"Cancel","vi":"Hủy"},"clear":{"zh":"清空","en":"Clear","vi":"Xóa hết"},"copy":{"zh":"复制 JSON","en":"Copy JSON","vi":"Sao chép JSON"},"needComment":{"zh":"问题描述（含期望结果）必填","en":"A description is required","vi":"Cần mô tả vấn đề"},"confirmClear":{"zh":"确定清空本页全部批注？","en":"Clear every pin on this page?","vi":"Xóa mọi ghim trên trang này?"},"select":{"zh":"选择、移动、缩放","en":"Select, move, resize","vi":"Chọn, di chuyển, đổi cỡ"},"pin":{"zh":"点选批注","en":"Drop a pin","vi":"Ghim một điểm"},"arrow":{"zh":"箭头","en":"Arrow","vi":"Mũi tên"},"box":{"zh":"方框","en":"Box","vi":"Khung"},"ellipse":{"zh":"椭圆","en":"Ellipse","vi":"Elip"},"spot":{"zh":"聚光灯","en":"Spotlight","vi":"Đèn chiếu"},"text":{"zh":"文字标签","en":"Text","vi":"Chữ"},"undo":{"zh":"撤销","en":"Undo","vi":"Hoàn tác"},"voice":{"zh":"按住说话","en":"Hold to speak","vi":"Giữ để nói"},"steps":{"zh":"逐步记录","en":"Record steps","vi":"Ghi các bước"},"export":{"zh":"导出清单","en":"Export checklist","vi":"Xuất danh sách"},"note":{"zh":"备注:回车确认,Esc 跳过","en":"Note: Return confirms, Esc skips","vi":"Ghi chú: Enter xác nhận, Esc bỏ qua"},"toolbar":{"zh":"DingCode  p 钉  g 步骤  按住 v 说话  Esc 完成","en":"DingCode  p pin  g steps  hold v to speak  Esc done","vi":"DingCode  p ghim  g các bước  giữ v để nói  Esc xong"}};
+  var STRINGS = {"unlock":{"zh":"开启 DingCode","en":"Enable DingCode","vi":"Bật DingCode"},"add":{"zh":"添加批注","en":"Add pin","vi":"Thêm ghim"},"edit":{"zh":"编辑批注","en":"Edit pin","vi":"Sửa ghim"},"save":{"zh":"保存","en":"Save","vi":"Lưu"},"cancel":{"zh":"取消","en":"Cancel","vi":"Hủy"},"clear":{"zh":"清空","en":"Clear","vi":"Xóa hết"},"copy":{"zh":"复制 JSON","en":"Copy JSON","vi":"Sao chép JSON"},"needComment":{"zh":"问题描述（含期望结果）必填","en":"A description is required","vi":"Cần mô tả vấn đề"},"confirmClear":{"zh":"确定清空本页全部批注？","en":"Clear every pin on this page?","vi":"Xóa mọi ghim trên trang này?"},"select":{"zh":"选择、移动、缩放","en":"Select, move, resize","vi":"Chọn, di chuyển, đổi cỡ"},"pin":{"zh":"点选批注","en":"Drop a pin","vi":"Ghim một điểm"},"arrow":{"zh":"箭头","en":"Arrow","vi":"Mũi tên"},"box":{"zh":"方框","en":"Box","vi":"Khung"},"ellipse":{"zh":"椭圆","en":"Ellipse","vi":"Elip"},"spot":{"zh":"聚光灯","en":"Spotlight","vi":"Đèn chiếu"},"text":{"zh":"文字标签","en":"Text","vi":"Chữ"},"undo":{"zh":"撤销","en":"Undo","vi":"Hoàn tác"},"voice":{"zh":"按住说话","en":"Hold to speak","vi":"Giữ để nói"},"steps":{"zh":"逐步记录","en":"Record steps","vi":"Ghi các bước"},"export":{"zh":"导出清单","en":"Export checklist","vi":"Xuất danh sách"},"note":{"zh":"备注:回车确认,Esc 跳过","en":"Note: Return confirms, Esc skips","vi":"Ghi chú: Enter xác nhận, Esc bỏ qua"},"toolbar":{"zh":"DingCode  p 钉  g 步骤  按住 v 说话  Esc 完成","en":"DingCode  p pin  g steps  hold v to speak  Esc done","vi":"DingCode  p ghim  g các bước  giữ v để nói  Esc xong"},"license.title":{"zh":"许可证","en":"License","vi":"Giấy phép"},"license.community":{"zh":"社区版","en":"Community","vi":"Cộng đồng"},"license.pro":{"zh":"专业版","en":"Pro","vi":"Chuyên nghiệp"},"license.team":{"zh":"团队版","en":"Team","vi":"Nhóm"},"license.install":{"zh":"安装许可证","en":"Install license","vi":"Cài giấy phép"},"license.invalid":{"zh":"许可证密钥无效","en":"Invalid license key","vi":"Khóa giấy phép không hợp lệ"},"license.expired":{"zh":"许可证已过期","en":"License expired","vi":"Giấy phép đã hết hạn"},"license.upgrade":{"zh":"升级到专业版","en":"Upgrade to Pro","vi":"Nâng cấp lên Pro"},"license.team_activation":{"zh":"需要团队席位激活","en":"Team seat activation required","vi":"Cần kích hoạt suất nhóm"}};
   function uiLang() {
     var value = (typeof window !== 'undefined' && (window.DINGCODE_LANG || window.DINGAI_LANG)) || '';
     try { value = value || localStorage.getItem('dingcode-lang') || localStorage.getItem('dingai-lang') || ''; } catch (e) {}
@@ -109,171 +109,27 @@
   function el(tag, id, parent) { var e = document.createElement(tag); e.id = id; e.setAttribute('data-annotation-ui', 'true'); (parent || document.body).appendChild(e); return e; }
   var chip = el('button', 'av7chip'); chip.type = 'button'; chip.textContent = 'DingCode：关'; chip.style.display = 'none';
   var gx = el('div', 'av7gx'), gy = el('div', 'av7gy'), bubble = el('div', 'av7bubble'), info = el('div', 'av7info');
-  var markLayer = el('div', 'av7marks');
   var tools = null, panelToolsClick = null;
-  var AV_COLORS = ['#dc2626', '#f59e0b', '#16a34a', '#2563eb', '#ffffff', '#a855f7'];
-  var AV_WIDTHS = [3, 5.5, 8];
-  var AV_STYLES = {
-    sharp:    { name: '细尖·macOS 风', kind: 'closed', hw: 3.2, hl: 1.05, dent: 0.55 },
-    triangle: { name: '标准三角',      kind: 'closed', hw: 3.0, hl: 1.00, dent: 0 },
-    classic:  { name: '办公经典',      kind: 'closed', hw: 2.8, hl: 0.90, dent: 0.15 },
-    barbed:   { name: '深燕尾鱼叉',    kind: 'closed', hw: 3.5, hl: 1.15, dent: 0.72 },
-    slim:     { name: '窄工程头',      kind: 'closed', hw: 2.4, hl: 1.35, dent: 0.35 },
-    taper:    { name: '锥身流线',      kind: 'taper',  hw: 2.6, hl: 1.00 },
-    open:     { name: '开放 V',        kind: 'open',   hw: 3.2, hl: 1.00 },
-    dot:      { name: '线+圆点',       kind: 'dot',    hw: 3.0, hl: 1.00 }
-  };
-  var curTool = 'point', curColor = AV_COLORS[0], curWidth = AV_WIDTHS[1], curStyle = 'sharp';
-  var selected = -1, dragSel = null, textInput = null;
-  /* 一体成型箭头路径（260922d v7.9）：身+头单路径连续轮廓，圆角靠同色 stroke+round join；
-     sharp=macOS 风（头宽 3.2×身宽、头长≈头宽、燕尾凹深 0.55 头长） */
-  function buildArrowD(style, x1, y1, x2, y2, w) {
-    w = Math.max(1, +w || 5.5);
-    var dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy);
-    if (L < 2) return '';
-    var ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
-    var T = AV_STYLES[style] || AV_STYLES.sharp;
-    var hw = w * T.hw, hl = hw * T.hl;
-    if (hl > L * 0.85) { var k = (L * 0.85) / hl; hl *= k; hw *= k; }
-    if (hw > L * 0.9) hw = L * 0.9;
-    var t1 = L - hl, hw2 = hw / 2, dw = w * 0.55, wh = w / 2;
-    var pt = function (t, o) { return (x1 + ux * t + nx * o).toFixed(1) + ',' + (y1 + uy * t + ny * o).toFixed(1); };
-    if (T.kind === 'open') {
-      return 'M' + pt(0, 0) + ' L' + pt(t1 + hl * 0.35, 0)
-        + ' M' + pt(t1, -hw2) + ' L' + pt(L, 0) + ' L' + pt(t1, hw2);
-    }
-    if (T.kind === 'dot') {
-      var r = Math.max(w * 1.1, 5);
-      return 'M' + pt(0, 0) + ' L' + pt(L - r * 2, 0)
-        + ' M' + pt(L - r, 0).replace(',', ',') + ' m ' + (-r) + ',0 a ' + r + ',' + r + ' 0 1,0 ' + (r * 2) + ',0 a ' + r + ',' + r + ' 0 1,0 ' + (-r * 2) + ',0';
-    }
-    if (T.kind === 'taper') {
-      var tw = w * 0.5;
-      return 'M' + pt(0, -tw / 2)
-        + ' L' + pt(t1, -wh)
-        + ' L' + pt(t1, -hw2)
-        + ' L' + pt(L, 0)
-        + ' L' + pt(t1, hw2)
-        + ' L' + pt(t1, wh)
-        + ' L' + pt(0, tw / 2)
-        + ' Z';
-    }
-    var dent = T.dent || 0;
-    return 'M' + pt(0, -wh)
-      + ' L' + pt(t1, -wh)
-      + ' L' + pt(t1, -hw2)
-      + (dent > 0 ? ' L' + pt(t1 + hl * dent, -dw) : '')
-      + ' L' + pt(L, 0)
-      + (dent > 0 ? ' L' + pt(t1 + hl * dent, dw) : '')
-      + ' L' + pt(t1, hw2)
-      + ' L' + pt(t1, wh)
-      + ' L' + pt(0, wh)
-      + ' Z';
-  }
-
-
-
-
-  function markerDef(mid, style, color) {
-    var st = AV_STYLES[style] || AV_STYLES.sharp;
-    return '<marker id="' + mid + '" markerWidth="4.8" markerHeight="3.4" refX="4.3" refY="1.7" orient="auto" markerUnits="strokeWidth" viewBox="0 0 4.8 3.4" preserveAspectRatio="xMidYMid meet">'
-      + (st.open ? '<path d="' + st.d + '" fill="none" stroke="' + color + '" stroke-width="0.55"/>'
-                 : '<path d="' + st.d + '" fill="' + color + '"/>') + '</marker>';
-  }
+  var curTool = 'point';
+  var selected = -1, dragSel = null;
   function buildTools(hostPanel) {
     var row = document.createElement('div');
     row.className = 'av7tools-row';
-    row.innerHTML = '<button type="button" data-tool="select" title="选择、移动、缩放">↖</button>'
-      + '<button type="button" data-tool="point" class="on" title="点选批注">📍</button>'
-      + '<button type="button" data-tool="arrow" title="箭头（按住拖拽）">➷</button>'
-      + '<button type="button" data-tool="box" title="方框（按住拖框，纯边框不暗化）">▭</button>'
-      + '<button type="button" data-tool="ellipse" title="椭圆（按住拖框，纯边框不暗化）">◯</button>'
-      + '<button type="button" data-tool="spot" title="聚光灯（按住拖框，选区外压暗）">◉</button>'
-      + '<button type="button" data-tool="text" title="文字标签（单击后回车）">T</button>'
-      + '<span class="sep"></span>'
-      + AV_COLORS.map(function (c, i) { return '<button type="button" data-color="' + c + '" title="颜色" ' + (i === 0 ? 'class="on"' : '') + '><span class="dot" style="background:' + c + '"></span></button>'; }).join('')
-      + '<span class="sep"></span>'
-      + AV_WIDTHS.map(function (w, i) { return '<button type="button" data-width="' + w + '" title="粗细" ' + (i === 1 ? 'class="on"' : '') + '><span class="wd" style="height:' + (2 + i * 2) + 'px;width:16px"></span></button>'; }).join('')
-      + '<span class="sep"></span>'
-      + Object.keys(AV_STYLES).map(function (k, i) {
-          var ic = AV_STYLES[k].kind === 'open' || AV_STYLES[k].kind === 'dot'
-            ? '<path d="' + buildArrowD(k, 2, 7, 26, 7, 3) + '" fill="none" stroke="#334155" stroke-width="3" stroke-linecap="round"/>'
-            : '<path d="' + buildArrowD(k, 2, 7, 26, 7, 3) + '" fill="#334155" stroke="#334155" stroke-width="1.2" stroke-linejoin="round"/>';
-          return '<button type="button" data-style="' + k + '" title="' + AV_STYLES[k].name + '" ' + (i === 0 ? 'class="on"' : '') + '><svg width="30" height="14" viewBox="0 0 30 14">' + ic + '</svg></button>';
-        }).join('')
-      + '<span class="sep"></span>'
-      + '<button type="button" data-undo="1" title="撤销上一条标记">↩</button>'
-      + '<button type="button" data-voice="1" title="按住说话，本地转写到备注">🎤</button>'
-      + '<button type="button" data-steps="1" title="逐步记录，导出 SOP">#</button>'
-      + '<button type="button" data-export="1" title="导出 Markdown 清单">☑</button>';
+    var html = '<button type="button" data-tool="select" title="选择、移动、缩放">↖</button>'
+      + '<button type="button" data-tool="point" class="on" title="点选批注">📍</button>';
+    row.innerHTML = html;
     var head = hostPanel.querySelector('.av7head');
     head.insertAdjacentElement('afterend', row);
-    var voiceBtn = row.querySelector('[data-voice]');
-    var voiceRec = null, voiceChunks = [];
-    if (voiceBtn) {
-      voiceBtn.addEventListener('mousedown', function (ev) {
-        ev.stopPropagation();
-        voiceChunks = [];
-        if (!navigator.mediaDevices) return;
-        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-          var mime = (window.MediaRecorder && MediaRecorder.isTypeSupported('audio/wav')) ? 'audio/wav' : '';
-          voiceRec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-          voiceRec.ondataavailable = function (e) { if (e.data && e.data.size) voiceChunks.push(e.data); };
-          voiceRec.start();
-        }).catch(function () {});
-      });
-      voiceBtn.addEventListener('mouseup', function () {
-        if (!voiceRec) return;
-        var rec = voiceRec; voiceRec = null;
-        rec.onstop = function () {
-          try { rec.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-          var token = (av7bridge && av7bridge.token) || '';
-          var client = (av7bridge && av7bridge.client != null) ? av7bridge.client : '';
-          bridgeFetch('http://127.0.0.1:8763/voice?client=' + encodeURIComponent(client) + '&token=' + encodeURIComponent(token), { method: 'POST', body: new Blob(voiceChunks) })
-            .then(function (r) { return r.text(); })
-            .then(function (text) {
-              text = (text || '').trim();
-              var box = document.getElementById('av7comment');
-              if (box && text) box.value = box.value ? (box.value + ' ' + text) : text;
-            }).catch(function () {});
-        };
-        try { rec.stop(); } catch (e2) {}
-      });
-    }
     return row;
   }
   panelToolsClick = function (e) {
     var b = e.target.closest('button'); if (!b) return;
     e.stopPropagation();
-    if (b.dataset.export) {
-      var lines = ['# DingCode checklist', ''];
-      annos.forEach(function (a) {
-        var loc = a.source && a.source.file ? ' (' + a.source.file + ':' + (a.source.line || 1) + ')' : '';
-        lines.push('- [' + (a.status === 'confirmed' ? 'x' : ' ') + '] ' + (a.pinType || 'bug') + ': ' + (a.comment || '') + loc);
-      });
-      var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/markdown' });
-      var link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = 'dingcode-checklist.md';
-      link.click();
-    } else if (b.dataset.steps) {
-      stepMode = !stepMode;
-      b.classList.toggle('on', stepMode);
-      if (!stepMode) downloadSop();
-    } else if (b.dataset.tool) {
+    if (b.dataset.tool) {
+      if (b.dataset.tool !== 'point' && b.dataset.tool !== 'select') return;
       curTool = b.dataset.tool;
       tools.querySelectorAll('button[data-tool]').forEach(function (x) { x.classList.toggle('on', x === b); });
-    } else if (b.dataset.color) {
-      curColor = b.dataset.color;
-      tools.querySelectorAll('button[data-color]').forEach(function (x) { x.classList.toggle('on', x === b); });
-    } else if (b.dataset.width) {
-      curWidth = +b.dataset.width;
-      tools.querySelectorAll('button[data-width]').forEach(function (x) { x.classList.toggle('on', x === b); });
-    } else if (b.dataset.style) {
-      curStyle = b.dataset.style;
-      tools.querySelectorAll('button[data-style]').forEach(function (x) { x.classList.toggle('on', x === b); });
-    } else if (b.dataset.undo) {
-      for (var i = annos.length - 1; i >= 0; i--) { if (annos[i].mark) { annos.splice(i, 1); saveLocal(); render(); break; } }
+      return;
     }
   };
   var panel = el('aside', 'av7panel');
@@ -339,20 +195,6 @@
     if (!el || !el.getClientRects().length) return null;
     var r = el.getBoundingClientRect();
     return { x: window.scrollX + r.left + a.dx, y: window.scrollY + r.top + a.dy };
-  }
-  /* 渲染用副本:锚点还在就跟元素走,元素没了就留点击时的页面坐标。 */
-  function placedMark(mark) {
-    if (!mark || !mark.anchors) return mark;
-    var a1 = resolveAnchor(mark.anchors.a1);
-    var a2 = resolveAnchor(mark.anchors.a2);
-    var m = mark;
-    if (a1) {
-      var w = mark.x2 - mark.x1, h = mark.y2 - mark.y1;
-      m = Object.assign({}, mark, { x1: a1.x, y1: a1.y });
-      if (!a2 && mark.type !== 'arrow') m = Object.assign(m, { x2: a1.x + w, y2: a1.y + h });
-    }
-    if (a2) m = Object.assign({}, m, { x2: a2.x, y2: a2.y });
-    return m;
   }
   /* 点击位置字段信息：优先命中所点单元格的表头列名 */
   function fieldInfoOf(t) {
@@ -438,119 +280,16 @@
     } catch (e) {}
     return DEFAULT_HANDOFF_RULES;
   }
-  function redactOn() {
-    if (window.DINGCODE_REDACT === true || window.DINGAI_REDACT === true) return true;
-    try { return localStorage.getItem('dingcode-redact') === '1'; } catch (e) { return false; }
-  }
-  function redactText(s) {
-    if (!redactOn() || s == null) return s == null ? '' : String(s);
-    return String(s)
-      .replace(/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/gi, '[redacted]')
-      .replace(/(?:\+?86[-\s]?)?1[3-9]\d{9}/g, '[redacted]')
-      .replace(/(?:\+?84|0)(?:3|5|7|8|9)\d{8}/g, '[redacted]')
-      .replace(/\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}/g, '[redacted]')
-      .replace(/\b(?:PO|P\.O\.|SO|订单号|订单|订货单)\s*[#:：\-]?\s*[A-Z0-9][A-Z0-9\-]{2,}/gi, '[redacted]')
-      .replace(/(?:[$€£₫]|¥|USD|CNY|VND)\s?\d[\d,]*(?:\.\d{1,2})?/gi, '[redacted]');
-  }
+  function redactText(s) { return s == null ? '' : String(s); }
   function handoffPrompt(jsonText) {
     return handoffRules() + '\n\nApply the rules above to this DingCode note. The pinned element is the only scope.\n\n' + redactText(jsonText);
-  }
-  function downloadSop() {
-    var lines = ['# DingCode steps', ''], n = 0;
-    annos.forEach(function (a) {
-      if (!a.step) return;
-      n += 1;
-      lines.push(n + '. ' + (a.comment || 'Step'));
-      lines.push('');
-    });
-    var blob = new Blob([lines.join('\n')], { type: 'text/markdown' });
-    var link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = 'sop.md';
-    link.click();
   }
   function exportV7() {
     return { page: location.pathname || 'page', version: 7.9, exportedAt: new Date().toISOString(), count: annos.length, annotations: annos, handoff_rules: handoffRules() };
   }
   window.ANNO_V7_EXPORT = exportV7;
 
-  function renderMarks() {
-    var spotSeen = false;
-    markLayer.innerHTML = '';
-    var H = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-    markLayer.style.height = H + 'px';
-    var NS = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('width', document.documentElement.scrollWidth); svg.setAttribute('height', H);
-    svg.style.pointerEvents = 'none';
-    markLayer.appendChild(svg);
-    annos.forEach(function (a, i) {
-      if (!a.mark) return;
-      var mark = placedMark(a.mark);
-      var selClass = i === selected ? ' av7sel' : '';
-      if (mark.type === 'arrow') {
-        var mc = mark.color || '#dc2626', ms = mark.style || 'sharp';
-        var mw = mark.width || 5.5;
-        var ln = document.createElementNS(NS, 'path');
-        ln.setAttribute('d', buildArrowD(ms, mark.x1, mark.y1, mark.x2, mark.y2, mw));
-        ln.setAttribute('class', 'av7arrow' + selClass);
-        if (AV_STYLES[ms] && (AV_STYLES[ms].kind === 'open' || AV_STYLES[ms].kind === 'dot')) { ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', mc); ln.setAttribute('stroke-width', mw); ln.setAttribute('stroke-linecap', 'round'); }
-        else { ln.setAttribute('fill', mc); ln.setAttribute('stroke', mc); ln.setAttribute('stroke-width', Math.max(1.5, mw * 0.32)); }
-        ln.setAttribute('stroke-linejoin', 'round'); ln.setAttribute('stroke-linecap', 'round');
-        ln.setAttribute('data-annotation-ui', 'true');
-        ln.addEventListener('click', function (ev) { ev.stopPropagation(); openModal({ key: a.key, geometry: a.geometry, anchor: a.anchor, mark: a.mark, field: a.field, value: a.value, existing: a }, true); });
-        svg.appendChild(ln);
-      } else if (a.mark.type === 'box' || a.mark.type === 'ellipse') {
-        var sc = a.mark.color || '#f59e0b';
-        var box = document.createElement('div');
-        box.className = 'av7shape' + selClass;
-        box.setAttribute('data-annotation-ui', 'true');
-        box.style.borderColor = sc; box.style.borderWidth = (mark.width || 5.5) + 'px';
-        if (mark.type === 'ellipse') { box.style.borderRadius = '50%'; }
-        box.style.background = sc + '14';
-        box.style.left = mark.x1 + 'px'; box.style.top = mark.y1 + 'px';
-        box.style.width = (mark.x2 - mark.x1) + 'px'; box.style.height = (mark.y2 - mark.y1) + 'px';
-        box.title = (a.field ? a.field + '：' + (a.value || '') + ' | ' : '') + (a.comment || '').slice(0, 60);
-        box.addEventListener('click', function (ev) { ev.stopPropagation(); openModal({ key: a.key, geometry: a.geometry, anchor: a.anchor, mark: a.mark, field: a.field, value: a.value, existing: a }, true); });
-        markLayer.appendChild(box);
-      } else if (mark.type === 'text') {
-        var lab = document.createElement('div');
-        lab.className = 'av7text' + selClass;
-        lab.setAttribute('data-annotation-ui', 'true');
-        lab.textContent = mark.text || a.comment || '';
-        lab.style.color = mark.color || '#fff';
-        lab.style.left = mark.x1 + 'px';
-        lab.style.top = mark.y1 + 'px';
-        lab.style.minWidth = Math.max(24, mark.x2 - mark.x1) + 'px';
-        lab.style.minHeight = Math.max(20, mark.y2 - mark.y1) + 'px';
-        markLayer.appendChild(lab);
-      } else {
-        var sc = a.mark.color || '#f59e0b';
-        var box = document.createElement('div');
-        box.className = 'av7spot' + selClass;
-        box.setAttribute('data-annotation-ui', 'true');
-        box.style.borderColor = sc; box.style.borderWidth = (mark.width || 5.5) + 'px';
-        /* 261014c:遮罩只挂第一个 spot——多聚光灯 box-shadow 9999px 叠加会让页面其余区域逐层变暗(用户报) */
-        box.style.boxShadow = spotSeen ? '0 0 26px 4px ' + sc + '59' : '0 0 0 9999px rgba(3,7,18,.58), 0 0 26px 4px ' + sc + '59';
-        spotSeen = true;
-        box.style.left = mark.x1 + 'px'; box.style.top = mark.y1 + 'px';
-        box.style.width = (mark.x2 - mark.x1) + 'px'; box.style.height = (mark.y2 - mark.y1) + 'px';
-        box.title = (a.field ? a.field + '：' + (a.value || '') + ' | ' : '') + (a.comment || '').slice(0, 60);
-        box.addEventListener('click', function (ev) { ev.stopPropagation(); openModal({ key: a.key, geometry: a.geometry, anchor: a.anchor, mark: a.mark, field: a.field, value: a.value, existing: a }, true); });
-        markLayer.appendChild(box);
-      }
-    });
-    if (selected >= 0 && annos[selected]) {
-      handlesOf(annos[selected]).forEach(function (h) {
-        var d = document.createElement('div');
-        d.className = 'av7handle';
-        d.setAttribute('data-annotation-ui', 'true');
-        d.style.left = h.x + 'px';
-        d.style.top = h.y + 'px';
-        markLayer.appendChild(d);
-      });
-    }
-  }
+  function renderMarks() {}
 
 
   /* 钉子渲染：锚定元素（点击点=元素内偏移 dx/dy）优先；元素失联才回退点击时页面坐标 */
@@ -672,16 +411,15 @@
         pending.existing.pinType = kind;
         if (pending.source) pending.existing.source = pending.source;
         if (!pending.existing.status) pending.existing.status = 'open';
-        if (pending.mark) pending.existing.mark = pending.mark;
       } else {
         /* 契约 v7.1：总是新建，不再按 key 合并 */
         annos.push({
           id: 'A' + pad(++seq), key: pending.key, target: targetName(pending.key), comment: txt,
-          geometry: pending.geometry, mark: pending.mark || null, anchor: pending.anchor || null,
+          geometry: pending.geometry, mark: null, anchor: pending.anchor || null,
           field: pending.field || '', value: pending.value || '',
           pinType: kind, status: 'open',
           source: pending.source || null,
-          step: stepMode ? (annos.filter(function (x) { return x.step; }).length + 1) : 0,
+          step: 0,
           free: pending.key.indexOf('free:') === 0, ts: Date.now(), by: me
         });
       }
@@ -774,13 +512,6 @@
     bubble.style.top = (e.clientY + 18 + 30 > window.innerHeight ? e.clientY - 34 : e.clientY + 18) + 'px';
   }, true);
 
-  function distToSeg(px, py, x1, y1, x2, y2) {
-    var dx = x2 - x1, dy = y2 - y1, len2 = dx * dx + dy * dy;
-    if (len2 < 0.01) return Math.hypot(px - x1, py - y1);
-    var t = ((px - x1) * dx + (py - y1) * dy) / len2;
-    t = Math.max(0, Math.min(1, t));
-    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-  }
   function placedPin(a) {
     var x = a.geometry.page.x, y = a.geometry.page.y;
     var ae = anchorElOf(a.key);
@@ -791,112 +522,32 @@
     }
     return { x: x, y: y };
   }
-  function handlesOf(a) {
-    if (!a || !a.mark) return [];
-    var m = placedMark(a.mark);
-    if (m.type === 'arrow') return [{ name: 'start', x: m.x1, y: m.y1 }, { name: 'end', x: m.x2, y: m.y2 }];
-    var x1 = Math.min(m.x1, m.x2), y1 = Math.min(m.y1, m.y2);
-    var x2 = Math.max(m.x1, m.x2), y2 = Math.max(m.y1, m.y2);
-    return [{ name: 'nw', x: x1, y: y1 }, { name: 'ne', x: x2, y: y1 }, { name: 'sw', x: x1, y: y2 }, { name: 'se', x: x2, y: y2 }];
-  }
-  function hitHandleAt(a, px, py) {
-    var hs = handlesOf(a);
-    for (var i = 0; i < hs.length; i++) if (Math.hypot(px - hs[i].x, py - hs[i].y) <= 8) return hs[i].name;
-    return null;
-  }
   function hitAnno(px, py) {
     for (var i = annos.length - 1; i >= 0; i--) {
       var a = annos[i];
-      if (a.mark) {
-        var m = placedMark(a.mark);
-        if (m.type === 'arrow') {
-          if (distToSeg(px, py, m.x1, m.y1, m.x2, m.y2) <= (m.width || 6) + 6) return i;
-        } else {
-          var l = Math.min(m.x1, m.x2) - 4, t = Math.min(m.y1, m.y2) - 4;
-          var r = Math.max(m.x1, m.x2) + 4, b = Math.max(m.y1, m.y2) + 4;
-          if (px >= l && px <= r && py >= t && py <= b) return i;
-        }
-      } else if (a.geometry && a.geometry.page) {
+      if (a.geometry && a.geometry.page) {
         var p = placedPin(a);
         if (Math.hypot(px - p.x, py - p.y) <= 14) return i;
       }
     }
     return -1;
   }
-  function syncAnchors(mark) {
-    if (!mark.anchors) return;
-    function fix(an, x, y) {
-      if (!an) return;
-      var el = anchorElOf(an.key);
-      if (!el || !el.getClientRects().length) return;
-      var rc = el.getBoundingClientRect();
-      an.dx = x - (window.scrollX + rc.left);
-      an.dy = y - (window.scrollY + rc.top);
-    }
-    fix(mark.anchors.a1, mark.x1, mark.y1);
-    fix(mark.anchors.a2, mark.x2, mark.y2);
-  }
   function moveAnno(a, dx, dy) {
-    if (a.mark) {
-      a.mark.x1 = Math.round(a.mark.x1 + dx); a.mark.y1 = Math.round(a.mark.y1 + dy);
-      a.mark.x2 = Math.round(a.mark.x2 + dx); a.mark.y2 = Math.round(a.mark.y2 + dy);
-      if (a.mark.anchors) {
-        if (a.mark.anchors.a1) { a.mark.anchors.a1.dx += dx; a.mark.anchors.a1.dy += dy; }
-        if (a.mark.anchors.a2) { a.mark.anchors.a2.dx += dx; a.mark.anchors.a2.dy += dy; }
-      }
-      if (a.anchor) { a.anchor.dx += dx; a.anchor.dy += dy; }
-    } else if (a.anchor) { a.anchor.dx += dx; a.anchor.dy += dy; }
+    if (a.anchor) { a.anchor.dx += dx; a.anchor.dy += dy; }
     if (a.geometry && a.geometry.page) {
       a.geometry.page.x = Math.round(a.geometry.page.x + dx);
       a.geometry.page.y = Math.round(a.geometry.page.y + dy);
     }
   }
-  function resizeAnno(a, handle, px, py) {
-    var mark = a.mark; if (!mark) return;
-    var m = placedMark(mark);
-    if (mark.type === 'arrow') {
-      if (handle === 'start') { mark.x1 = Math.round(px); mark.y1 = Math.round(py); mark.x2 = Math.round(m.x2); mark.y2 = Math.round(m.y2); }
-      else { mark.x1 = Math.round(m.x1); mark.y1 = Math.round(m.y1); mark.x2 = Math.round(px); mark.y2 = Math.round(py); }
-    } else {
-      var l = Math.min(m.x1, m.x2), t = Math.min(m.y1, m.y2), r = Math.max(m.x1, m.x2), b = Math.max(m.y1, m.y2);
-      if (handle === 'nw') { l = px; t = py; }
-      else if (handle === 'ne') { r = px; t = py; }
-      else if (handle === 'sw') { l = px; b = py; }
-      else { r = px; b = py; }
-      mark.x1 = Math.round(Math.min(l, r)); mark.y1 = Math.round(Math.min(t, b));
-      mark.x2 = Math.round(Math.max(l, r)); mark.y2 = Math.round(Math.max(t, b));
-    }
-    syncAnchors(mark);
-  }
-  function commitWebText() {
-    if (!textInput) return;
-    var t = textInput.value.trim();
-    var page = textInput._page, target = textInput._target;
-    textInput.remove(); textInput = null;
-    if (!t) return;
-    var w = Math.max(48, Math.min(320, t.length * 9 + 16));
-    var mk = { type: 'text', x1: Math.round(page.x), y1: Math.round(page.y), x2: Math.round(page.x + w), y2: Math.round(page.y + 26), text: t, color: curColor };
-    mk.anchors = { a1: anchorForPage(mk.x1, mk.y1, target) };
-    var key = keyOf(target) || ('free:' + mk.x1 + ',' + mk.y1);
-    annos.push({
-      id: 'A' + pad(++seq), key: key, target: targetName(key), comment: t,
-      geometry: { client: { x: page.x - window.scrollX, y: page.y - window.scrollY }, page: { x: mk.x1, y: mk.y1 }, viewportW: window.innerWidth, viewportH: window.innerHeight, scrollX: window.scrollX, scrollY: window.scrollY },
-      mark: mk, anchor: mk.anchors.a1, field: '', value: '',
-      pinType: 'bug', status: 'open',
-      free: key.indexOf('free:') === 0, ts: Date.now(), by: me
-    });
-    selected = annos.length - 1;
-    saveLocal(); render();
-  }
 
   /* 标记绘制（260922 v7.6）：箭头/聚光灯拖拽；完成后弹批注表单；误触（<8px）丢弃 */
-  var drawing = null, preview = null, suppressClick = false;
+  var suppressClick = false;
   document.addEventListener('mousedown', function (e) {
-    if (!mode || drawing) return;
+    if (!mode) return;
     if (e.target.closest && e.target.closest('#av7chip,#av7tools,#av7panel,#av7modal,#av7bar,#av7info')) return;
     var page = { x: e.clientX + window.scrollX, y: e.clientY + window.scrollY };
     if (curTool === 'select') {
-      var handle = selected >= 0 && annos[selected] ? hitHandleAt(annos[selected], page.x, page.y) : null;
+      var handle = null;
       if (handle) dragSel = { handle: handle, x: page.x, y: page.y };
       else {
         selected = hitAnno(page.x, page.y);
@@ -907,87 +558,18 @@
       e.preventDefault(); e.stopImmediatePropagation();
       return;
     }
-    if (curTool === 'text') {
-      if (textInput) { textInput.remove(); textInput = null; }
-      textInput = document.createElement('input');
-      textInput.type = 'text';
-      textInput.setAttribute('data-annotation-ui', 'true');
-      textInput.placeholder = '文字，回车确认';
-      textInput.style.cssText = 'position:absolute;z-index:99998;width:180px;height:26px;font:13px sans-serif;border:1px solid #cbd5e1;border-radius:4px;padding:2px 6px';
-      textInput.style.left = page.x + 'px'; textInput.style.top = page.y + 'px';
-      textInput._page = page; textInput._target = e.target;
-      textInput.addEventListener('keydown', function (ev) {
-        ev.stopPropagation();
-        if (ev.key === 'Enter') { commitWebText(); ev.preventDefault(); }
-        else if (ev.key === 'Escape') { textInput.remove(); textInput = null; ev.preventDefault(); }
-      });
-      document.body.appendChild(textInput);
-      textInput.focus();
-      suppressClick = true;
-      e.preventDefault(); e.stopImmediatePropagation();
-      return;
-    }
-    if (curTool === 'point') return;
-    if (e.target.closest && (e.target.closest('.av7pin') || e.target.closest('.av7arrow') || e.target.closest('.av7spot') || e.target.closest('.av7shape') || e.target.closest('.av7text'))) return;
-    drawing = { x1: e.clientX + window.scrollX, y1: e.clientY + window.scrollY, target: e.target, moved: false };
-    e.preventDefault(); e.stopImmediatePropagation();
   }, true);
   document.addEventListener('mousemove', function (e) {
     if (dragSel && selected >= 0 && annos[selected]) {
       var p = { x: e.clientX + window.scrollX, y: e.clientY + window.scrollY };
-      if (dragSel.handle) resizeAnno(annos[selected], dragSel.handle, p.x, p.y);
-      else moveAnno(annos[selected], p.x - dragSel.x, p.y - dragSel.y);
+      moveAnno(annos[selected], p.x - dragSel.x, p.y - dragSel.y);
       dragSel.x = p.x; dragSel.y = p.y;
       render();
       return;
     }
-    if (!drawing) return;
-    var x2 = e.clientX + window.scrollX, y2 = e.clientY + window.scrollY;
-    drawing.x2 = x2; drawing.y2 = y2; drawing.moved = true;
-    if (!preview) {
-      if (curTool === 'arrow') {
-        var NSp = 'http://www.w3.org/2000/svg';
-        preview = document.createElementNS(NSp, 'svg');
-        preview.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:99994';
-        var defs = document.createElementNS(NSp, 'defs');
-        defs.innerHTML = markerDef('av7ahp', curStyle, curColor);
-        var ln = document.createElementNS(NSp, 'path');
-        ln.setAttribute('class', 'av7arrow');
-        if (AV_STYLES[curStyle] && (AV_STYLES[curStyle].kind === 'open' || AV_STYLES[curStyle].kind === 'dot')) { ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', curColor); ln.setAttribute('stroke-width', curWidth); ln.setAttribute('stroke-linecap', 'round'); }
-        else { ln.setAttribute('fill', curColor); ln.setAttribute('stroke', curColor); ln.setAttribute('stroke-width', Math.max(1.5, curWidth * 0.32)); }
-        ln.setAttribute('stroke-linejoin', 'round'); ln.setAttribute('stroke-linecap', 'round');
-        preview.appendChild(ln); preview._line = ln;
-        document.body.appendChild(preview);
-      } else {
-        preview = document.createElement('div');
-        preview.style.cssText = 'position:absolute;border-radius:' + (curTool === 'ellipse' ? '50%' : '8px') + ';pointer-events:none;border:' + curWidth + 'px solid ' + curColor + ';background:' + curColor + '14;';
-        markLayer.appendChild(preview);
-      }
-      preview.setAttribute('data-annotation-ui', 'true');
-    }
-    if (curTool === 'arrow') {
-      preview._line.setAttribute('d', buildArrowD(curStyle, drawing.x1 - window.scrollX, drawing.y1 - window.scrollY, x2 - window.scrollX, y2 - window.scrollY, curWidth));
-    } else {
-      preview.style.left = Math.min(drawing.x1, x2) + 'px'; preview.style.top = Math.min(drawing.y1, y2) + 'px';
-      preview.style.width = Math.abs(x2 - drawing.x1) + 'px'; preview.style.height = Math.abs(y2 - drawing.y1) + 'px';
-    }
   }, true);
   document.addEventListener('mouseup', function (e) {
     if (dragSel) { dragSel = null; saveLocal(); return; }
-    if (!drawing) return;
-    var d = drawing; drawing = null;
-    if (preview) { preview.remove(); preview = null; }
-    suppressClick = true;
-    if (!d.moved || d.x2 == null || Math.hypot(d.x2 - d.x1, d.y2 - d.y1) < 8) return;
-    var mk = curTool === 'arrow'
-      ? { type: 'arrow', x1: Math.round(d.x1), y1: Math.round(d.y1), x2: Math.round(d.x2), y2: Math.round(d.y2), color: curColor, width: curWidth, style: curStyle }
-      : { type: curTool, x1: Math.round(Math.min(d.x1, d.x2)), y1: Math.round(Math.min(d.y1, d.y2)), x2: Math.round(Math.max(d.x1, d.x2)), y2: Math.round(Math.max(d.y1, d.y2)), color: curColor, width: curWidth };
-    var endEl = document.elementFromPoint(e.clientX, e.clientY) || d.target;
-    mk.anchors = { a1: anchorForPage(mk.x1, mk.y1, d.target), a2: anchorForPage(mk.x2, mk.y2, endEl) };
-    var page = { x: Math.round((mk.x1 + mk.x2) / 2), y: Math.round((mk.y1 + mk.y2) / 2) };
-    var key = keyOf(d.target) || ('free:' + page.x + ',' + page.y);
-    var fi = fieldInfoOf(d.target);
-    openModal({ key: key, geometry: { client: { x: page.x - window.scrollX, y: page.y - window.scrollY }, page: page, viewportW: window.innerWidth, viewportH: window.innerHeight, scrollX: window.scrollX, scrollY: window.scrollY }, mark: mk, anchor: mk.anchors.a1, field: fi.field, value: fi.value, source: sourceFromElement(d.target), existing: null }, false);
   }, true);
 
   document.addEventListener('click', function (e) {

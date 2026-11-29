@@ -1,10 +1,13 @@
-"""Opt-in publish: local files, a shared folder, or the team server."""
+"""Opt-in publish: local files, a shared folder, or the team server.
+
+The local store (<data_home>/projects/<project>/{notes,pins,shots}) is
+Community and backs `pins`, `mark-fixed`, `confirm`, and `reopen`. The shared
+folder and the team server are DingCode Pro (feature "sync"); without it the
+settings fall back to the local store.
+"""
 
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from core.paths import data_home, env
@@ -13,6 +16,16 @@ from core.schema import normalize_note
 
 def settings_path():
     return Path(data_home()) / "settings.json"
+
+
+def local_root():
+    """Root of the local pin store (same layout as a shared folder)."""
+    return Path(data_home())
+
+
+def sync_enabled():
+    """Shared folder / team server publishing needs the "sync" feature."""
+    return False
 
 
 def load_settings(path=None):
@@ -24,27 +37,15 @@ def load_settings(path=None):
         data = {}
     if not isinstance(data, dict):
         data = {}
-    mode = env("DINGCODE_MODE", "DINGAI_MODE") or data.get("mode") or "local"
-    if mode not in ("local", "folder", "server"):
-        mode = "local"
-    share = env("DINGCODE_SHARE_DIR", "DINGAI_SHARE_DIR") or data.get("share_dir") or ""
-    server = env("DINGCODE_TEAM_URLS", "DINGAI_TEAM_URLS") or os.environ.get("ANNO_TEAM_URLS") or data.get("server_url") or ""
-    if "," in server:
-        server = server.split(",")[0].strip()
-    token = env("DINGCODE_TEAM_TOKEN", "DINGAI_TEAM_TOKEN") or data.get("token") or ""
     project = env("DINGCODE_PROJECT_NAME", "DINGAI_PROJECT_NAME") or data.get("project") or "inbox"
-    if mode == "local" and share:
-        mode = "folder"
-    if mode == "local" and server:
-        mode = "server"
-    redact_env = env("DINGCODE_REDACT", "DINGAI_REDACT")
-    if redact_env == "1":
-        redact = True
-    elif redact_env == "0":
-        redact = False
-    else:
-        redact = bool(data.get("redact"))
-    return {"mode": mode, "share_dir": share, "server_url": server.rstrip("/"), "token": token, "project": project, "redact": redact}
+    mode = "local"
+    share = ""
+    server = ""
+    token = ""
+    locked = False
+    redact = False
+    return {"mode": mode, "share_dir": share, "server_url": server.rstrip("/"), "token": token, "project": project, "redact": redact,
+            "sync_locked": locked}
 
 
 def _atomic_write(path, text):
@@ -128,83 +129,33 @@ def folder_set_status(root, project, note_id, pin_id, status, verification=None,
     return row
 
 
-def _request(url, data=None, token=None, content_type="application/json"):
-    headers = {}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    body = None
-    if data is not None and not isinstance(data, (bytes, bytearray)):
-        body = json.dumps(data).encode("utf-8")
-        headers["Content-Type"] = content_type
-    elif isinstance(data, (bytes, bytearray)):
-        body = data
-        headers["Content-Type"] = content_type
-    req = urllib.request.Request(url, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
-    if not raw:
-        return 200, {}
-    try:
-        return 200, json.loads(raw.decode("utf-8"))
-    except ValueError:
-        return 200, raw
+def _attach_shot_paths(rows, root, default_project):
+    for row in rows:
+        shot = os.path.basename(str(row.get("screenshot") or ""))
+        if shot:
+            row["screenshot_path"] = str(Path(root) / "projects" / safe_project(row.get("project") or default_project) / "shots" / shot)
+    return rows
 
 
-def publish_server(base, note, png_bytes=None, token=""):
-    note = normalize_note(note)
-    code, body = _request(base.rstrip("/") + "/api/note", note, token=token)
-    if code != 200:
-        return {"ok": False, "status": code, "body": body}
-    shot = note.get("screenshot") or ""
-    if png_bytes and shot:
-        _request(base.rstrip("/") + "/api/shot/" + os.path.basename(shot), png_bytes, token=token, content_type="image/png")
-    return {"ok": True, "body": body}
 
 
 def publish_note(note, png_bytes=None, settings=None):
     cfg = settings or load_settings()
     note = dict(note)
     note["project"] = note.get("project") or cfg["project"]
-    if cfg["mode"] == "folder" and cfg["share_dir"]:
-        return {"mode": "folder", **publish_folder(cfg["share_dir"], note, png_bytes)}
-    if cfg["mode"] == "server" and cfg["server_url"]:
-        return {"mode": "server", **publish_server(cfg["server_url"], note, png_bytes, cfg["token"])}
-    return {"mode": "local"}
+    return {"mode": "local", **publish_folder(local_root(), note, png_bytes)}
 
 
 def list_pins(project=None, settings=None):
     cfg = settings or load_settings()
     project = safe_project(project or cfg["project"])
-    if cfg["mode"] == "folder" and cfg["share_dir"]:
-        rows = list_folder_pins(cfg["share_dir"], project)
-        for row in rows:
-            shot = os.path.basename(str(row.get("screenshot") or ""))
-            if shot:
-                row["screenshot_path"] = str(Path(cfg["share_dir"]) / "projects" / safe_project(row.get("project") or project) / "shots" / shot)
-        return {"ok": True, "mode": "folder", "pins": rows}
-    if cfg["mode"] == "server" and cfg["server_url"]:
-        query = urllib.parse.urlencode({"project": project})
-        code, body = _request(cfg["server_url"] + "/api/pins?" + query, token=cfg["token"])
-        return {"ok": code == 200, "mode": "server", "pins": body if isinstance(body, list) else []}
-    return {"ok": True, "mode": "local", "pins": []}
+    root = local_root()
+    rows = _attach_shot_paths(list_folder_pins(root, project), root, project)
+    return {"ok": True, "mode": "local", "pins": rows}
 
 
 def set_pin_status(project, note_id, pin_id, status, verification=None, comment=None, settings=None, actor="agent"):
     cfg = settings or load_settings()
     project = safe_project(project)
-    if cfg["mode"] == "folder" and cfg["share_dir"]:
-        row = folder_set_status(cfg["share_dir"], project, note_id, pin_id, status, verification, comment, actor)
-        return {"ok": row is not None, "pin": row}
-    if cfg["mode"] == "server" and cfg["server_url"]:
-        base = "%s/api/pins/by-note/%s/%s" % (
-            cfg["server_url"], urllib.parse.quote(str(note_id), safe=""), urllib.parse.quote(str(pin_id), safe=""))
-        payload = {"status": status, "project": project, "comment": comment or ""}
-        code, body = _request(base + "/status", payload, token=cfg["token"])
-        if verification:
-            query = urllib.parse.urlencode({"project": project})
-            _request(base + "/verification?" + query, verification, token=cfg["token"], content_type="image/png")
-        return {"ok": code == 200, "status": code, "body": body}
-    return {"ok": False, "error": "local-only"}
+    row = folder_set_status(local_root(), project, note_id, pin_id, status, verification, comment, actor)
+    return {"ok": row is not None, "mode": "local", "pin": row}

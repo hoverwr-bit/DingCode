@@ -81,6 +81,10 @@ func jsonInt(_ value: Any?) -> Int {
     return 0
 }
 
+func editionAllows(_ feature: String) -> Bool {
+    return false
+}
+
 // MARK: - 数据模型(截图像素坐标,左上原点)
 
 struct AppInfo {
@@ -544,7 +548,7 @@ final class BridgeServer {
     /// 头收齐后先做安全检查(多 CL / TE / CL 非纯数字 / 裸 CR·LF→400,畸形请求不转发),
     /// 再按路径与 Content-Length 判定,体超限立即 413 不再读
     private func forwardPlan(_ buf: Data) -> ForwardPlan {
-        guard forwardEnabled else { return .local }
+        guard forwardEnabled, editionAllows("record") else { return .local }
         guard let headerEnd = buf.range(of: Data("\r\n\r\n".utf8)) else { return .local }
         let head = String(decoding: buf[..<headerEnd.lowerBound], as: UTF8.self)
         let lines = head.components(separatedBy: "\r\n")
@@ -788,6 +792,9 @@ final class BridgeServer {
             RunLoop.main.perform { [weak self] in self?.onTrack?(copy) }
             return (json(["ok": 1], echo), false)
         case ("POST", "/voice"):
+            guard editionAllows("voice") else {
+                return (plain(402, "voice needs DingCode Pro", echo), false)
+            }
             guard let id = Int(req.query["client"] ?? ""), let tok = req.query["token"],
                   clientValid(id, tok) else {
                 return (plain(403, "bad token", echo), false)
@@ -984,7 +991,11 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         BridgeServer.shared.onTrack = { rows in
             AnnoController.shared.overlay?.annoView.applyWeb(rows)
         }
-        startInternalBridge()   // /app、/api 转发的上游(BK-02);找不到 handoff.py 则禁用转发
+        if editionAllows("record") {
+            startInternalBridge()   // /app、/api 转发的上游(BK-02);找不到 handoff.py 则禁用转发
+        } else {
+            BridgeServer.shared.forwardEnabled = false
+        }
         if CommandLine.arguments.contains("--auto-test") {
             perform(#selector(autoTestBegin), with: nil, afterDelay: 0.8)
         }
@@ -997,12 +1008,14 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             let w = CGFloat(self.screenW), h = CGFloat(self.screenH)
             view.debugAddPin(atPoint: NSPoint(x: w * 0.40, y: h * 0.35))
             view.debugAddPin(atPoint: NSPoint(x: w * 0.62, y: h * 0.52))
-            view.debugAddArrow(from: NSPoint(x: w * 0.30, y: h * 0.68),
-                               to:   NSPoint(x: w * 0.52, y: h * 0.74))
-            view.debugAddBox(from: NSPoint(x: w * 0.55, y: h * 0.30),
-                             to:   NSPoint(x: w * 0.75, y: h * 0.40))
-            view.debugAddBox(from: NSPoint(x: w * 0.58, y: h * 0.60),
-                             to:   NSPoint(x: w * 0.78, y: h * 0.72), shape: "ellipse")
+            if editionAllows("marks") {
+                view.debugAddArrow(from: NSPoint(x: w * 0.30, y: h * 0.68),
+                                   to:   NSPoint(x: w * 0.52, y: h * 0.74))
+                view.debugAddBox(from: NSPoint(x: w * 0.55, y: h * 0.30),
+                                 to:   NSPoint(x: w * 0.75, y: h * 0.40))
+                view.debugAddBox(from: NSPoint(x: w * 0.58, y: h * 0.60),
+                                 to:   NSPoint(x: w * 0.78, y: h * 0.72), shape: "ellipse")
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 self.finish(copyToPasteboard: false) { exit(0) }
             }
@@ -1015,24 +1028,42 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         // 图标:自绘图钉(模板图,深浅菜单栏自动适配)
         item.button?.image = statusIcon()
+        statusItem = item
+        rebuildStatusBarMenu()
+    }
+
+    func rebuildStatusBarMenu() {
+        guard let item = statusItem else { return }
         let menu = NSMenu()
         menu.addItem(withTitle: "DingCode 开始批注  ⌥⌘A", action: #selector(toggle), keyEquivalent: "")
         menu.addItem(withTitle: "交互穿透  ⌥⌘P", action: #selector(togglePass), keyEquivalent: "")
-        menu.addItem(withTitle: "检查本次改动", action: #selector(checkScope), keyEquivalent: "")
-        menu.addItem(withTitle: "复核上一批", action: #selector(recaptureLast), keyEquivalent: "")
-        menu.addItem(withTitle: "导出 GitHub Issue", action: #selector(exportIssue), keyEquivalent: "")
-        let cfg = loadAutoConfig()
-        let autoItem = NSMenuItem(title: cfg.auto ? "自动模式:开" : "自动模式:关", action: #selector(toggleAutoMode), keyEquivalent: "")
-        menu.addItem(autoItem)
-        autoMenuItem = autoItem
-        let engineItem = NSMenuItem(title: engineMenuTitle(cfg.engine), action: #selector(toggleEngine), keyEquivalent: "")
-        menu.addItem(engineItem)
-        engineMenuItem = engineItem
-        let runItem = NSMenuItem(title: "自动修复:空闲", action: nil, keyEquivalent: "")
-        runItem.isEnabled = false
-        menu.addItem(runItem)
-        runMenuItem = runItem
-        menu.addItem(withTitle: "撤回最近一轮", action: #selector(autofixRevertRound), keyEquivalent: "")
+        if editionAllows("scope") {
+            menu.addItem(withTitle: "检查本次改动", action: #selector(checkScope), keyEquivalent: "")
+        }
+        if editionAllows("verify") {
+            menu.addItem(withTitle: "复核上一批", action: #selector(recaptureLast), keyEquivalent: "")
+        }
+        if editionAllows("export") {
+            menu.addItem(withTitle: "导出 GitHub Issue", action: #selector(exportIssue), keyEquivalent: "")
+        }
+        if editionAllows("autofix") {
+            let cfg = loadAutoConfig()
+            let autoItem = NSMenuItem(title: cfg.auto ? "自动模式:开" : "自动模式:关", action: #selector(toggleAutoMode), keyEquivalent: "")
+            menu.addItem(autoItem)
+            autoMenuItem = autoItem
+            let engineItem = NSMenuItem(title: engineMenuTitle(cfg.engine), action: #selector(toggleEngine), keyEquivalent: "")
+            menu.addItem(engineItem)
+            engineMenuItem = engineItem
+            let runItem = NSMenuItem(title: "自动修复:空闲", action: nil, keyEquivalent: "")
+            runItem.isEnabled = false
+            menu.addItem(runItem)
+            runMenuItem = runItem
+            menu.addItem(withTitle: "撤回最近一轮", action: #selector(autofixRevertRound), keyEquivalent: "")
+        } else {
+            autoMenuItem = nil
+            engineMenuItem = nil
+            runMenuItem = nil
+        }
         let axItem = NSMenuItem(title: AXIsProcessTrusted() ? "辅助功能:已允许(控件跟随)" : "辅助功能:未允许,点此请求",
                                 action: #selector(askAX), keyEquivalent: "")
         menu.addItem(axItem)
@@ -1045,8 +1076,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "退出", action: #selector(quit), keyEquivalent: "q")
         menu.autoenablesItems = false
         item.menu = menu
-        statusItem = item
     }
+
 
     func statusIcon(_ state: String = "idle") -> NSImage? {
         let symbol: String
@@ -1459,8 +1490,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let url = outputRoot.appendingPathComponent("notes")
                         .appendingPathComponent("anno-" + stamp() + ".json")
         try? data.write(to: url)
-        recordHandoffBaseline()
-        let auto = copyToPasteboard && loadAutoConfig().auto
+        if editionAllows("scope") { recordHandoffBaseline() }
+        let auto = copyToPasteboard && editionAllows("autofix") && loadAutoConfig().auto
         if copyToPasteboard && !auto {
             copyPrompt(data)
         }
@@ -1478,6 +1509,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func redactEnabled() -> Bool {
+        guard editionAllows("redact") else { return false }
         switch dingcodeEnv("REDACT") {
         case "1": return true
         case "0": return false
@@ -1565,7 +1597,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func writeSteps(view: AnnotationView, beside dir: URL) {
-        guard !view.stepMarks.isEmpty else { return }
+        guard editionAllows("steps"), !view.stepMarks.isEmpty else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var lines = ["# DingCode steps", ""]
         var clean: [[String: Any]] = []
@@ -1594,6 +1626,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func redactSession(_ view: AnnotationView) {
+        guard editionAllows("redact") else { return }
         let regs = redactPatterns()
         var rects: [CGRect] = []
         for item in ocrItems where redactString(item.text, regs: regs) != item.text {
@@ -1667,6 +1700,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func reportToTeam(json: [String: Any], jsonData: Data, noteFile: URL, shotFile: URL?) {
+        guard editionAllows("sync") else { return }
         let choice = syncChoice()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
@@ -1873,6 +1907,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func noticeBannerText() -> String {
+        guard editionAllows("session") else { return "" }
         let path = (dingcodeHome() as NSString).appendingPathComponent("notices.json")
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1903,7 +1938,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func recordHandoffBaseline() {
-        guard let project = projectDir(),
+        guard editionAllows("scope"),
+              let project = projectDir(),
               let head = gitOutput(["rev-parse", "HEAD"], dir: project) else { return }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: project)) ?? []).filter { $0 != ".git" }.sorted()
         let obj: [String: Any] = [
@@ -2063,6 +2099,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     @objc func recaptureLast() {
+        guard editionAllows("verify") else { return }
         guard let url = latestNoteFile(),
               let data = try? Data(contentsOf: url),
               let note = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2177,6 +2214,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         if let out = try? JSONSerialization.data(withJSONObject: note, options: [.prettyPrinted, .sortedKeys]) {
             try? out.write(to: url)
         }
+        guard editionAllows("sync") else { return }
         let choice = syncChoice()
         guard choice.mode == "server", let host = choice.hosts.first else { return }
         let project = choice.project
@@ -2226,6 +2264,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     @objc func exportIssue() {
+        guard editionAllows("export") else { return }
         var note: [String: Any]?
         if let view = overlay?.annoView {
             note = buildJSON(items: view.items)
@@ -2353,12 +2392,14 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     @objc func toggleAutoMode() {
+        guard editionAllows("autofix") else { return }
         let cfg = loadAutoConfig()
         saveAutoConfig(engine: cfg.engine, auto: !cfg.auto)
         refreshAutoMenu()
     }
 
     @objc func toggleEngine() {
+        guard editionAllows("autofix") else { return }
         // 菜单只在两个默认引擎间切换；其它引擎（pi/cursor/gemini/kimi/自定义）在设置页选择
         let cfg = loadAutoConfig()
         saveAutoConfig(engine: cfg.engine == "claude" ? "codex" : "claude", auto: cfg.auto)
@@ -2486,6 +2527,10 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
     /// handoff.py 不在→禁用公共端口转发并 NSLog(钉子同步照常)
     func startInternalBridge() {
+        guard editionAllows("record") else {
+            BridgeServer.shared.forwardEnabled = false
+            return
+        }
         guard let cmd = handoffPythonCommand() else {
             NSLog("dingcode: handoff.py not found, /app forwarding disabled")
             BridgeServer.shared.forwardEnabled = false
@@ -2608,6 +2653,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func startAutoFixAfterSend(json: [String: Any], noteFile: URL, data: Data) {
+        guard editionAllows("autofix") else { copyPrompt(data); return }
         let target = bindingTarget(json)
         if target.isEmpty {
             copyPrompt(data)
@@ -2625,6 +2671,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     func launchAutofix(note: URL, round: Int, feedback: String, pin: String) {
+        guard editionAllows("autofix") else { return }
         guard let cmd = handoffCommand() else {
             notifyUser("找不到 dingcode", "设置 DINGCODE_CLI，或把 dingcode 放到 PATH。")
             if let data = try? Data(contentsOf: note) { copyPrompt(data) }
@@ -2933,6 +2980,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             try? out.write(to: url)
         }
         autofixPins = pins
+        guard editionAllows("sync") else { return }
         let choice = syncChoice()
         guard choice.mode == "server", let host = choice.hosts.first else { return }
         let noteId = url.deletingPathExtension().lastPathComponent
@@ -2990,6 +3038,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     @objc func autofixRevertRound() {
+        guard editionAllows("autofix") else { return }
         guard !autofixSession.isEmpty, let cmd = handoffCommand() else {
             notifyUser("没有可撤回的一轮", "先跑完一次自动修复。")
             return
@@ -3014,6 +3063,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
     @objc func checkScope() {
+        guard editionAllows("scope") else { return }
         let report = scopeCheck()
         let alert = NSAlert()
         alert.messageText = "改动范围"
@@ -3242,8 +3292,11 @@ final class AnnotationView: NSView {
             return
         }
         if drawMode == 5 {
-            beginTextEditing(at: p)
-            return
+            if editionAllows("marks") {
+                beginTextEditing(at: p)
+                return
+            }
+            drawMode = 1
         }
         movingOrig = nil
         resizeHandle = nil
@@ -3261,7 +3314,7 @@ final class AnnotationView: NSView {
             else { setNeedsDisplay(before.union(markRect(idx))) }
             return
         }
-        guard drawMode != 0, drawMode != 5, draftFrom != nil else { return }
+        guard drawMode != 0, drawMode != 5, editionAllows("marks"), draftFrom != nil else { return }
         let old = draftBounds()
         draftTo = p
         if drawMode == 4 { needsDisplay = true }
@@ -3278,7 +3331,7 @@ final class AnnotationView: NSView {
         defer { draftFrom = nil; draftTo = nil; needsDisplay = true }
         guard let from = draftFrom, let to = draftTo else { return }
         let dist = hypot(to.x - from.x, to.y - from.y) * CGFloat(controller?.scale ?? 1)
-        if dist < 7 { addPin(at: from) }
+        if dist < 7 || !editionAllows("marks") { addPin(at: from) }
         else if drawMode == 1 { addArrow(from: from, to: to) }
         else {
             let shape = drawMode == 3 ? "ellipse" : (drawMode == 4 ? "spotlight" : "rect")
@@ -3320,7 +3373,7 @@ final class AnnotationView: NSView {
         items.append(.pin(PinRecord(id: pinId, x: x, y: y, ocrNearby: near, note: nil,
                                     windowOwner: win?.owner, windowTitle: win?.title,
                                     windowFrame: win?.frame, pageInfo: nil, pinType: pinType)))
-        if stepMode { stepMarks.append((x, y)) }
+        if stepMode && editionAllows("steps") { stepMarks.append((x, y)) }
         let idx = items.count - 1
         nextId += 1
         selectedIndex = idx
@@ -3445,6 +3498,7 @@ final class AnnotationView: NSView {
         needsDisplay = true
     }
     func addArrow(from: NSPoint, to: NSPoint) {
+        guard editionAllows("marks") else { return }
         let (fx, fy) = ptToPx(from)
         let (tx, ty) = ptToPx(to)
         let a = ArrowRecord(id: nextId, fromX: fx, fromY: fy, toX: tx, toY: ty,
@@ -3456,6 +3510,7 @@ final class AnnotationView: NSView {
     }
 
     func addBox(from: NSPoint, to: NSPoint, shape: String = "rect") {
+        guard editionAllows("marks") else { return }
         let (fx, fy) = ptToPx(from)
         let (tx, ty) = ptToPx(to)
         let b = BoxRecord(id: nextId,
@@ -3527,15 +3582,19 @@ final class AnnotationView: NSView {
         case UInt16(kVK_ANSI_B): setPinKind("bug")
         case UInt16(kVK_ANSI_C): setPinKind("change")
         case UInt16(kVK_ANSI_Q): setPinKind("question")
-        case UInt16(kVK_ANSI_V) where !event.isARepeat: startVoice()
-        case UInt16(kVK_ANSI_G): stepMode.toggle()
+        case UInt16(kVK_ANSI_V) where !event.isARepeat:
+            if editionAllows("voice") { startVoice() }
+        case UInt16(kVK_ANSI_G):
+            if editionAllows("steps") { stepMode.toggle() }
         default: super.keyDown(with: event)
         }
     }
 
     override func keyUp(with event: NSEvent) {
         if event.keyCode == UInt16(kVK_ANSI_V) {
-            appendVoice(stopVoice())
+            if editionAllows("voice") {
+                appendVoice(stopVoice())
+            }
             return
         }
         super.keyUp(with: event)
@@ -3547,6 +3606,7 @@ final class AnnotationView: NSView {
     var voiceURL: URL?
 
     func startVoice() {
+        guard editionAllows("voice") else { return }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("dingcode-hold.wav")
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -3581,6 +3641,7 @@ final class AnnotationView: NSView {
     }
 
     func beginTextEditing(at p: NSPoint) {
+        guard editionAllows("marks") else { return }
         textAnchor = p
         beginNoteEditing(pinIndex: -1, at: p)
     }
@@ -3783,7 +3844,7 @@ final class AnnotationView: NSView {
         }
 
         // 拖拽预览(箭头/方框/椭圆/聚光,按当前模式)
-        if let f = draftFrom, let t = draftTo, f != t {
+        if editionAllows("marks"), let f = draftFrom, let t = draftTo, f != t {
             let preview = NSRect(x: min(f.x, t.x), y: min(f.y, t.y),
                                  width: abs(t.x - f.x), height: abs(t.y - f.y))
             if drawMode == 1 {
@@ -4307,6 +4368,12 @@ final class AnnotationView: NSView {
     var modeHintLabel: NSTextField?
 
     func modeHint(_ mode: Int) -> String {
+        if !editionAllows("marks") {
+            switch mode {
+            case 0: return "选择：点已有钉子选中，拖动移动，Delete 删除"
+            default: return "定位钉：点击屏幕落钉（B 缺陷 / C 改动 / Q 疑问，Esc 完成）"
+            }
+        }
         switch mode {
         case 0: return "选择：点已有标记出现黄手柄，拖动移动，Delete 删除，双击文字编辑"
         case 1: return "箭头：按住拖拽画箭头；轻点仍落一颗钉"
@@ -4319,6 +4386,7 @@ final class AnnotationView: NSView {
     }
 
     func installToolBar() {
+        let marks = editionAllows("marks")
         let bar = DragBar(frame: NSRect(x: bounds.midX - 560, y: 16, width: 1120, height: 44))
         bar.wantsLayer = true
         bar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.88).cgColor
@@ -4330,46 +4398,53 @@ final class AnnotationView: NSView {
         // 0选择 1箭头 2方框 3椭圆 4聚光 5文字。单击(非选择/文字)仍落钉。
         let sel = textBtn("选择", frame: NSRect(x: x, y: 8, width: 52, height: 28))
         sel.tag = 20; sel.action = #selector(pickMode(_:)); sel.target = self
-        sel.toolTip = "点已有标记选中，拖动移动，Delete 删除，双击文字编辑"
+        sel.toolTip = marks ? "点已有标记选中，拖动移动，Delete 删除，双击文字编辑" : "点已有钉子选中，拖动移动，Delete 删除"
         bar.addSubview(sel); modeSelectBtn = sel; x += 56
-        let a = textBtn("➜ 箭头", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-        a.tag = 21; a.action = #selector(pickMode(_:)); a.target = self
-        a.toolTip = "按住拖拽画箭头；轻点仍落一颗钉"
-        bar.addSubview(a); modeArrowBtn = a; x += 74
-        let b = textBtn("▭ 方框", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-        b.tag = 22; b.action = #selector(pickMode(_:)); b.target = self
-        b.toolTip = "按住拖拽画矩形；轻点仍落一颗钉"
-        bar.addSubview(b); modeBoxBtn = b; x += 74
-        let e = textBtn("◯ 椭圆", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-        e.tag = 23; e.action = #selector(pickMode(_:)); e.target = self
-        e.toolTip = "按住拖拽画椭圆；轻点仍落一颗钉"
-        bar.addSubview(e); modeEllipseBtn = e; x += 74
-        let spot = textBtn("◉ 聚光", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-        spot.tag = 24; spot.action = #selector(pickMode(_:)); spot.target = self
-        spot.toolTip = "按住拖拽框出亮区；轻点仍落一颗钉"
-        bar.addSubview(spot); modeSpotBtn = spot; x += 74
-        let tx = textBtn("T 文字", frame: NSRect(x: x, y: 8, width: 64, height: 28))
-        tx.tag = 25; tx.action = #selector(pickMode(_:)); tx.target = self
-        tx.toolTip = "在画面上点一下，输入后回车确认，Esc 取消"
-        bar.addSubview(tx); modeTextBtn = tx; x += 72
-        refreshModeButtons()
+        if marks {
+            let a = textBtn("➜ 箭头", frame: NSRect(x: x, y: 8, width: 70, height: 28))
+            a.tag = 21; a.action = #selector(pickMode(_:)); a.target = self
+            a.toolTip = "按住拖拽画箭头；轻点仍落一颗钉"
+            bar.addSubview(a); modeArrowBtn = a; x += 74
+            let b = textBtn("▭ 方框", frame: NSRect(x: x, y: 8, width: 70, height: 28))
+            b.tag = 22; b.action = #selector(pickMode(_:)); b.target = self
+            b.toolTip = "按住拖拽画矩形；轻点仍落一颗钉"
+            bar.addSubview(b); modeBoxBtn = b; x += 74
+            let e = textBtn("◯ 椭圆", frame: NSRect(x: x, y: 8, width: 70, height: 28))
+            e.tag = 23; e.action = #selector(pickMode(_:)); e.target = self
+            e.toolTip = "按住拖拽画椭圆；轻点仍落一颗钉"
+            bar.addSubview(e); modeEllipseBtn = e; x += 74
+            let spot = textBtn("◉ 聚光", frame: NSRect(x: x, y: 8, width: 70, height: 28))
+            spot.tag = 24; spot.action = #selector(pickMode(_:)); spot.target = self
+            spot.toolTip = "按住拖拽框出亮区；轻点仍落一颗钉"
+            bar.addSubview(spot); modeSpotBtn = spot; x += 74
+            let tx = textBtn("T 文字", frame: NSRect(x: x, y: 8, width: 64, height: 28))
+            tx.tag = 25; tx.action = #selector(pickMode(_:)); tx.target = self
+            tx.toolTip = "在画面上点一下，输入后回车确认，Esc 取消"
+            bar.addSubview(tx); modeTextBtn = tx; x += 72
 
-        let colorTips = ["红色", "黄色", "青色"]
-        for (i, pair) in [("red", 1), ("yellow", 2), ("cyan", 3)].enumerated() {
-            let dot = colorDot(colorNamed(pair.0), frame: NSRect(x: x, y: 12, width: 20, height: 20))
-            dot.action = #selector(pickColor(_:)); dot.tag = pair.1
-            dot.target = self
-            dot.toolTip = colorTips[i]
-            bar.addSubview(dot); x += 26
+            let colorTips = ["红色", "黄色", "青色"]
+            for (i, pair) in [("red", 1), ("yellow", 2), ("cyan", 3)].enumerated() {
+                let dot = colorDot(colorNamed(pair.0), frame: NSRect(x: x, y: 12, width: 20, height: 20))
+                dot.action = #selector(pickColor(_:)); dot.tag = pair.1
+                dot.target = self
+                dot.toolTip = colorTips[i]
+                bar.addSubview(dot); x += 26
+            }
+            x += 8
+            let widthTips = ["细线", "中线", "粗线"]
+            for (i, pair) in [(2, 11), (4, 12), (6, 13)].enumerated() {
+                let w = textBtn("—", frame: NSRect(x: x, y: 8, width: 34, height: 28))
+                w.tag = pair.1; w.action = #selector(pickWidth(_:)); w.target = self
+                w.toolTip = widthTips[i]
+                bar.addSubview(w); x += 36
+            }
+        } else {
+            let pinBtn = textBtn("定位钉", frame: NSRect(x: x, y: 8, width: 64, height: 28))
+            pinBtn.tag = 21; pinBtn.action = #selector(pickMode(_:)); pinBtn.target = self
+            pinBtn.toolTip = "点击屏幕落一颗定位钉（B 缺陷 / C 改动 / Q 疑问）"
+            bar.addSubview(pinBtn); modeArrowBtn = pinBtn; x += 68
         }
-        x += 8
-        let widthTips = ["细线", "中线", "粗线"]
-        for (i, pair) in [(2, 11), (4, 12), (6, 13)].enumerated() {
-            let w = textBtn("—", frame: NSRect(x: x, y: 8, width: 34, height: 28))
-            w.tag = pair.1; w.action = #selector(pickWidth(_:)); w.target = self
-            w.toolTip = widthTips[i]
-            bar.addSubview(w); x += 36
-        }
+        refreshModeButtons()
         x += 10
         let acts: [(String, Selector, String)] = [
             ("⌘Z撤销", #selector(undo), "撤销上一笔"),
@@ -4384,6 +4459,8 @@ final class AnnotationView: NSView {
             btn.toolTip = tip
             bar.addSubview(btn); x += w + 8
         }
+        let barW = x + 4
+        bar.frame = NSRect(x: max(8, bounds.midX - barW / 2), y: 16, width: barW, height: 44)
         addSubview(bar)
         let hint = NSTextField(labelWithString: modeHint(drawMode))
         hint.frame = NSRect(x: max(8, bounds.midX - 340), y: 64, width: 680, height: 22)
@@ -4411,7 +4488,9 @@ final class AnnotationView: NSView {
     }
 
     @objc func pickMode(_ s: NSButton) {
-        drawMode = s.tag - 20
+        let next = s.tag - 20
+        if !editionAllows("marks") && next > 1 { return }
+        drawMode = next
         refreshModeButtons()
     }
 
@@ -4499,7 +4578,13 @@ extension AnnotationView: NSTextFieldDelegate {
 
 // MARK: - 入口
 
-let app = NSApplication.shared
-let ctrl = AnnoController.shared
-app.delegate = ctrl
-app.run()
+@main
+enum DingCodeMain {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let ctrl = AnnoController.shared
+        app.delegate = ctrl
+        app.run()
+    }
+}
