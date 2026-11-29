@@ -21,7 +21,7 @@ This repository is **DingCode Community**: free and open source under the MIT li
 | 语音备注、截图脱敏、步骤录制、前后对比验证、导出器、共享目录同步 | | ✅ | ✅ |
 | 自托管团队服务端 + 看板 + 账号 + 席位 | | | ✅ |
 
-Pro and Team are commercial builds. See https://dingcode-licenses.dingcode.workers.dev for pricing.
+Pro and Team are commercial builds. See https://dingcode.dingkit.dev for pricing.
 
 ## Layout / 目录
 
