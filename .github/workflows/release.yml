@@ -49,7 +49,11 @@ jobs:
           security import cert.p12 -k build.keychain -P "$P12_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain
           IDENTITY=$(security find-identity -v -p codesigning build.keychain | sed -n 's/.*"\(.*\)"/\1/p' | head -1)
-          codesign --force --options runtime --sign "$IDENTITY" tools/dingcode/macos/DingCode.app
+          ENTITLEMENTS_FLAG=()
+          if [ -f "tools/dingcode/macos/DingCode-direct.entitlements" ]; then
+            ENTITLEMENTS_FLAG=(--entitlements tools/dingcode/macos/DingCode-direct.entitlements)
+          fi
+          codesign --force --timestamp --options runtime ${ENTITLEMENTS_FLAG[@]+"${ENTITLEMENTS_FLAG[@]}"} --sign "$IDENTITY" tools/dingcode/macos/DingCode.app
           ditto -c -k --keepParent tools/dingcode/macos/DingCode.app DingCode-mac.zip
           xcrun notarytool submit DingCode-mac.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait
           xcrun stapler staple tools/dingcode/macos/DingCode.app
@@ -83,7 +87,7 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP "dingcode.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Select-Object -First 1
-          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:CERT_PASSWORD dist\win\DingCode.exe
+          & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:CERT_PASSWORD dist\win\DingCode.exe
           Remove-Item $pfx
       - uses: actions/upload-artifact@v7
         with:
