@@ -152,15 +152,68 @@ record PinRec(int Id, int X, int Y)
 
 static class UiText
 {
-    public static string T(string key)
+    static JsonObject _catalog;
+
+    public static string LangPreference()
     {
-        var lang = DingPaths.Env("LANG") ?? "zh";
-        if (lang != "en" && lang != "vi") lang = "zh";
+        var env = (DingPaths.Env("LANG") ?? "").Trim().ToLowerInvariant();
+        if (env == "zh" || env == "en" || env == "vi") return env;
         try
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "strings.json");
-            var row = (JsonNode.Parse(File.ReadAllText(path)) as JsonObject)?[key] as JsonObject;
-            return row?[lang]?.ToString() ?? row?["zh"]?.ToString() ?? key;
+            var path = Path.Combine(DingPaths.Home(), "settings.json");
+            if (File.Exists(path))
+            {
+                var obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+                var saved = (obj?["lang"]?.ToString() ?? "").Trim().ToLowerInvariant();
+                if (saved == "zh" || saved == "en" || saved == "vi") return saved;
+            }
+        }
+        catch { }
+        return "auto";
+    }
+
+    public static void SetLangPreference(string code)
+    {
+        try
+        {
+            var home = DingPaths.Home();
+            Directory.CreateDirectory(home);
+            var path = Path.Combine(home, "settings.json");
+            JsonObject obj = null;
+            if (File.Exists(path))
+            {
+                try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; } catch { }
+            }
+            obj ??= new JsonObject();
+            if (code == "auto" || string.IsNullOrEmpty(code)) obj.Remove("lang");
+            else obj["lang"] = code;
+            File.WriteAllText(path, obj.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    public static string EffectiveLang()
+    {
+        var pref = LangPreference();
+        if (pref == "zh" || pref == "en" || pref == "vi") return pref;
+        var sys = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
+        if (sys == "zh") return "zh";
+        if (sys == "vi") return "vi";
+        return "en";
+    }
+
+    public static string T(string key)
+    {
+        var lang = EffectiveLang();
+        try
+        {
+            if (_catalog == null)
+            {
+                var path = Path.Combine(AppContext.BaseDirectory, "strings.json");
+                _catalog = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+            }
+            var row = _catalog?[key] as JsonObject;
+            return row?[lang]?.ToString() ?? row?["en"]?.ToString() ?? row?["zh"]?.ToString() ?? key;
         }
         catch { return key; }
     }
@@ -197,6 +250,7 @@ internal class Controller
     public int ScreenW, ScreenH;   // 物理像素
     public double Scale = 1;       // 物理/DIP
     public bool Live = true;       // DINGCODE_LIVE=0 才冻结截图
+    public bool CaptureThisSession = false;  // 截图默认关闭,按需在工具栏或托盘开启
     public DateTime T0;
 
     public void Run(string[] args)
@@ -231,11 +285,70 @@ internal class Controller
         }
         var icon = System.Drawing.Icon.FromHandle(bmp.GetHicon());
         var menu = new WF.ContextMenuStrip();
-        menu.Items.Add("DingCode 开始批注  Ctrl+Alt+A", null, (s, e) => Toggle());
+        var startItem = menu.Items.Add("DingCode " + UiText.T("menu.start") + "  Ctrl+Alt+A", null, (s, e) => Toggle());
+        var shotDefaultItem = menu.Items.Add(UiText.T("menu.shot.off"), null, (s, e) => ToggleDefaultScreenshot());
+        var langRoot = new WF.ToolStripMenuItem(UiText.T("menu.lang"));
+        var langAuto = new WF.ToolStripMenuItem(UiText.T("menu.lang.auto"), null, (s, e) => UiText.SetLangPreference("auto"));
+        var langZh = new WF.ToolStripMenuItem("中文", null, (s, e) => UiText.SetLangPreference("zh"));
+        var langEn = new WF.ToolStripMenuItem("English", null, (s, e) => UiText.SetLangPreference("en"));
+        var langVi = new WF.ToolStripMenuItem("Tiếng Việt", null, (s, e) => UiText.SetLangPreference("vi"));
+        langRoot.DropDownItems.AddRange(new WF.ToolStripItem[] { langAuto, langZh, langEn, langVi });
+        menu.Items.Add(langRoot);
         menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add("退出", null, (s, e) => { Tray.Visible = false; Application.Current.Shutdown(); });
+        var quitItem = menu.Items.Add(UiText.T("menu.quit"), null, (s, e) => { Tray.Visible = false; Application.Current.Shutdown(); });
+        menu.Opening += (s, e) =>
+        {
+            startItem.Text = "DingCode " + UiText.T("menu.start") + "  Ctrl+Alt+A";
+            shotDefaultItem.Text = UiText.T(ScreenshotDefaultEnabled() ? "menu.shot.on" : "menu.shot.off");
+            langRoot.Text = UiText.T("menu.lang");
+            langAuto.Text = UiText.T("menu.lang.auto");
+            var lp = UiText.LangPreference();
+            langAuto.Checked = lp == "auto";
+            langZh.Checked = lp == "zh";
+            langEn.Checked = lp == "en";
+            langVi.Checked = lp == "vi";
+            quitItem.Text = UiText.T("menu.quit");
+        };
         Tray = new WF.NotifyIcon { Icon = icon, Text = "DingCode", Visible = true, ContextMenuStrip = menu };
         Tray.DoubleClick += (s, e) => Toggle();
+    }
+
+    public static bool ScreenshotDefaultEnabled()
+    {
+        var env = DingPaths.Env("SCREENSHOT");
+        if (env == "1") return true;
+        if (env == "0") return false;
+        try
+        {
+            var path = Path.Combine(DingPaths.Home(), "settings.json");
+            if (File.Exists(path))
+            {
+                var obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+                if (obj != null && obj["screenshot"] != null) return obj["screenshot"]!.GetValue<bool>();
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    static void ToggleDefaultScreenshot()
+    {
+        var next = !ScreenshotDefaultEnabled();
+        try
+        {
+            var home = DingPaths.Home();
+            Directory.CreateDirectory(home);
+            var path = Path.Combine(home, "settings.json");
+            JsonObject obj = null;
+            if (File.Exists(path))
+            {
+                try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; } catch { }
+            }
+            obj ??= new JsonObject();
+            obj["screenshot"] = next;
+            File.WriteAllText(path, obj.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
     }
 
 
@@ -282,10 +395,13 @@ internal class Controller
             catch { }
         }
 
-        // 2) 实时模式先盖透明层,截图留到完成,这样下层还能滚动。DINGCODE_LIVE=0 仍是先冻截图。
+        // 2) 实时模式先盖透明层,按需截图留到完成。默认关闭截图。
         var bounds = WF.Screen.PrimaryScreen.Bounds;
         ScreenW = bounds.Width; ScreenH = bounds.Height;
-        if (!Live) CaptureShot();
+        Shot?.Dispose(); Shot = null; ShotFile = null;
+        var isAutoTest = Environment.GetCommandLineArgs().Contains("--auto-test");
+        CaptureThisSession = ScreenshotDefaultEnabled() || isAutoTest;
+        if (!Live && CaptureThisSession) CaptureShot();
 
         // 3) 窗口候选(落钉按坐标定位窗口用;EnumWindows 从顶到底,后者覆盖前者→倒序=小窗在上)
         WinCands.Clear();
@@ -306,7 +422,7 @@ internal class Controller
         }, IntPtr.Zero);
         WinCands = list.AsEnumerable().Reverse().ToList();   // 后枚举的是上层窗,放前面
 
-        T0 = DateTime.Now; Ocr.Clear(); OcrDone = false;
+        T0 = DateTime.Now; Ocr.Clear(); OcrDone = !CaptureThisSession;
 
         Overlay = new AnnotationWindow(this);
         Canvas = Overlay.Canvas;
@@ -409,11 +525,18 @@ internal class Controller
     }
 
 
+    public void Cancel()
+    {
+        if (Overlay == null) return;
+        Overlay.Close(); Overlay = null;
+        Shot?.Dispose(); Shot = null; ShotFile = null;
+    }
+
     public void Finish(bool clipboard)
     {
         var view = Overlay?.Canvas; if (view == null) return;
         view.CommitNoteField();
-        if (Live)
+        if (Live && CaptureThisSession)
         {
             Overlay.Opacity = 0;
             Overlay.Hide();
@@ -431,6 +554,11 @@ internal class Controller
                 }
             }
             catch { OcrDone = true; }
+        }
+        else if (!CaptureThisSession)
+        {
+            Shot?.Dispose(); Shot = null; ShotFile = null;
+            OcrDone = true;
         }
         var json = BuildJson(view.Items);
         var path = Path.Combine(OutRoot, "notes", $"anno-{Stamp()}.json");
@@ -636,7 +764,7 @@ internal class AnnoCanvas : Canvas
     int _nextId = 1;
     Point? _draftFrom, _draftTo;
     public string NextPinType = "bug";
-    TextBox _noteField; int _noteIdx;
+    TextBox _noteField; int _noteIdx; bool _noteEditLive;
     List<UIElement> _markers = new();   // 当前会话的钉/箭/框元素(撤销时移除)
     UIElement _toolbar;
 
@@ -760,7 +888,13 @@ internal class AnnoCanvas : Canvas
         CommitNoteField();
         var tb = new TextBox
         {
-            Width = 226, FontSize = 13,
+            Width = 260, Height = 30, FontSize = 13,
+            Background = new SolidColorBrush(Color.FromRgb(24, 24, 27)),
+            Foreground = Brushes.White,
+            CaretBrush = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(59, 130, 246)),
+            BorderThickness = new Thickness(1.6),
+            Padding = new Thickness(6, 4, 6, 4),
             ToolTip = UiText.T("note"),
         };
         double fx = Math.Min(p.X + 14, ActualWidth - 240);
@@ -771,14 +905,23 @@ internal class AnnoCanvas : Canvas
             if (e.Key == Key.Enter) { CommitNoteField(); Keyboard.Focus(this); e.Handled = true; }
             else if (e.Key == Key.Escape) { tb.Text = ""; CommitNoteField(); Keyboard.Focus(this); e.Handled = true; }
         };
-        tb.LostFocus += (s, e) => CommitNoteField();
+        tb.LostFocus += (s, e) => { if (_noteEditLive) CommitNoteField(); };
+        _noteEditLive = false;
         Children.Add(tb); _noteField = tb; _noteIdx = idx;
-        tb.Focus();
+        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (_noteField != tb) return;
+            Window.GetWindow(this)?.Activate();
+            tb.Focus();
+            Keyboard.Focus(tb);
+            _noteEditLive = true;
+        }));
     }
 
     public void CommitNoteField()
     {
         if (_noteField == null) return;
+        _noteEditLive = false;
         var tb = _noteField; _noteField = null;
         var txt = tb.Text?.Trim();
         if (_noteIdx >= 0 && _noteIdx < Items.Count && Items[_noteIdx] is PinItem pi && !string.IsNullOrEmpty(txt))
@@ -935,30 +1078,97 @@ internal class AnnoCanvas : Canvas
 
     #endregion
 
-    #region 工具条(可拖动;白底黑字按钮)
+    #region 工具条(Preview/Office 风格矢量图标;可拖动)
+
+    static System.Windows.Shapes.Path VecIcon(string data, Brush stroke, double thickness = 1.8)
+    {
+        return new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(data),
+            Stroke = stroke,
+            StrokeThickness = thickness,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            Width = 18,
+            Height = 18,
+            Stretch = Stretch.Uniform,
+        };
+    }
+
+    static void AddDivider(Canvas bar, ref double x)
+    {
+        x += 4;
+        var sep = new Rectangle { Width = 1, Height = 24, Fill = new SolidColorBrush(Color.FromArgb(56, 255, 255, 255)) };
+        SetLeft(sep, x); SetTop(sep, 12);
+        bar.Children.Add(sep);
+        x += 9;
+    }
+
+    Button IconBtn(Canvas bar, ref double x, UIElement content, string tooltip, double w = 34, Brush bg = null)
+    {
+        var b = new Button
+        {
+            Content = content, Width = w, Height = 32, ToolTip = tooltip,
+            Background = bg ?? new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
+            Foreground = Brushes.White,
+            BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+        };
+        b.Resources.Add("Button.CornerRadius", new CornerRadius(8));
+        SetLeft(b, x); SetTop(b, 8);
+        bar.Children.Add(b); x += w + 4;
+        return b;
+    }
 
     void InstallToolbar()
     {
-        var bar = new Canvas { Width = 980, Height = 44, Background = new SolidColorBrush(Color.FromArgb(225, 0, 0, 0)) };
-        var rd = new Rectangle { Width = 980, Height = 44, RadiusX = 10, RadiusY = 10,
-            Stroke = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)), StrokeThickness = 1 };
+        var bar = new Canvas { Width = 720, Height = 48, Background = new SolidColorBrush(Color.FromArgb(236, 24, 24, 27)) };
+        var rd = new Rectangle { Width = 720, Height = 48, RadiusX = 12, RadiusY = 12,
+            Stroke = new SolidColorBrush(Color.FromArgb(56, 255, 255, 255)), StrokeThickness = 1 };
         bar.Children.Add(rd);
-        double x = 12;
-        Btn(bar, ref x, "bug", 46).Click += (s, e) => NextPinType = "bug";
-        Btn(bar, ref x, "change", 64).Click += (s, e) => NextPinType = "change";
-        Btn(bar, ref x, "question", 72).Click += (s, e) => NextPinType = "question";
-        x += 6;
-        x += 10;
-        Btn(bar, ref x, "⌘Z撤销", 76).Click += (s, e) => Undo();
-        Btn(bar, ref x, "清空", 56).Click += (s, e) => ClearAll();
-        Btn(bar, ref x, "复制JSON", 76).Click += (s, e) =>
+        double x = 10;
+        var activeBlue = new SolidColorBrush(Color.FromRgb(37, 99, 235));
+        var idleBg = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
+        AddDivider(bar, ref x);
+        var typeBtns = new List<(Button b, string t)>();
+        void RefreshTypeBtns()
         {
-            CommitNoteField();
-            var json = C.BuildJson(Items);
-            try { System.Windows.Clipboard.SetText(C.HandoffPrompt(json)); } catch { }
+            foreach (var (b, t) in typeBtns)
+                b.Background = NextPinType == t ? activeBlue : idleBg;
+        }
+        foreach (var (lbl, pt) in new[] { ("B", "bug"), ("C", "change"), ("Q", "question") })
+        {
+            var tb = IconBtn(bar, ref x, new TextBlock { Text = lbl, FontWeight = FontWeights.Bold, FontSize = 12, Foreground = Brushes.White }, pt, 28);
+            tb.Click += (s, e) => { NextPinType = pt; RefreshTypeBtns(); };
+            typeBtns.Add((tb, pt));
+        }
+        RefreshTypeBtns();
+        AddDivider(bar, ref x);
+        var shotOnBg = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+        const string CamOnPath = "M2,6 H5 L6.5,4 H11.5 L13,6 H16 V14 H2 Z M9,8 A2.2,2.2 0 1,0 9,12.4 A2.2,2.2 0 1,0 9,8";
+        const string CamOffPath = "M2,6 H5 L6.5,4 H11.5 L13,6 H16 V14 H2 Z M2,2 L16,16";
+        var shotBtn = IconBtn(bar, ref x, VecIcon(C.CaptureThisSession ? CamOnPath : CamOffPath, C.CaptureThisSession ? Brushes.Black : Brushes.White, 1.7),
+            UiText.T(C.CaptureThisSession ? "shot.on" : "shot.off"), 36, C.CaptureThisSession ? shotOnBg : idleBg);
+        shotBtn.Click += (s, e) =>
+        {
+            C.CaptureThisSession = !C.CaptureThisSession;
+            shotBtn.Content = VecIcon(C.CaptureThisSession ? CamOnPath : CamOffPath, C.CaptureThisSession ? Brushes.Black : Brushes.White, 1.7);
+            shotBtn.Background = C.CaptureThisSession ? shotOnBg : idleBg;
+            shotBtn.ToolTip = UiText.T(C.CaptureThisSession ? "shot.on" : "shot.off");
         };
-        Btn(bar, ref x, "完成 ✓", 70).Click += (s, e) => C.Finish(true);
-        bar.Width = x + 6; rd.Width = bar.Width;   // 按钮多少随版本变化,宽度跟内容走
+        AddDivider(bar, ref x);
+        // Undo
+        IconBtn(bar, ref x, VecIcon("M6,5 L2,9 L6,13 M2,9 H11 A4,4 0 0,1 11,16 H8", Brushes.White, 1.8), UiText.T("undo")).Click += (s, e) => Undo();
+        // Clear (trash)
+        IconBtn(bar, ref x, VecIcon("M3,5 H15 M6,5 V3 H12 V5 M5,5 L6,15 H12 L13,5", Brushes.White, 1.7), UiText.T("clear")).Click += (s, e) => ClearAll();
+        // Discard & close without saving
+        IconBtn(bar, ref x, VecIcon("M4,4 L14,14 M14,4 L4,14", Brushes.White, 1.9), UiText.T("discard")).Click += (s, e) => C.Cancel();
+        x += 4;
+        // Big prominent green Done & Copy checkmark
+        var doneBg = new SolidColorBrush(Color.FromRgb(22, 163, 74));
+        IconBtn(bar, ref x, VecIcon("M3,9.5 L7,13.5 L15.5,4.5", Brushes.White, 2.6), UiText.T("done"), 52, doneBg).Click += (s, e) => C.Finish(true);
+        bar.Width = x + 6; rd.Width = bar.Width;
 
         SetLeft(bar, (ActualWidth - bar.Width) / 2); SetTop(bar, 16);
         // 空白处按下拖动整条
@@ -982,22 +1192,6 @@ internal class AnnoCanvas : Canvas
         Children.Add(bar); _toolbar = bar;
     }
 
-
-    Button Btn(Canvas bar, ref double x, string text, double w)
-    {
-        var b = new Button
-        {
-            Content = text, Width = w, Height = 28, FontSize = 12, FontWeight = FontWeights.Medium,
-            Background = Brushes.White, Foreground = Brushes.Black,
-            BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(0),
-            Padding = new Thickness(2, 0, 2, 0),
-        };
-        var rd = new CornerRadius(6);
-        b.Resources.Add("Button.CornerRadius", rd);
-        SetLeft(b, x); SetTop(b, 8);
-        bar.Children.Add(b); x += w + 6;
-        return b;
-    }
 
     #endregion
 }

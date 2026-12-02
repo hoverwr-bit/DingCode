@@ -21,3 +21,5 @@ __pycache__/
 xcuserdata/
 DerivedData/
 *.xcarchive
+/dist/
+.wrangler/

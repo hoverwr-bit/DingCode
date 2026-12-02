@@ -64,15 +64,43 @@ func dingcodeProjectFile(_ project: String, _ name: String) -> String {
     return (dir as NSString).appendingPathComponent(name)
 }
 
+private var cachedStringsCatalog: [String: [String: String]]? = nil
+
+func dingcodeLangPreference() -> String {
+    if let env = dingcodeEnv("LANG")?.lowercased(), env == "zh" || env == "en" || env == "vi" {
+        return env
+    }
+    let path = (dingcodeHome() as NSString).appendingPathComponent("settings.json")
+    if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let saved = (obj["lang"] as? String)?.lowercased(),
+       saved == "zh" || saved == "en" || saved == "vi" {
+        return saved
+    }
+    return "auto"
+}
+
+func dingcodeEffectiveLang() -> String {
+    let pref = dingcodeLangPreference()
+    if pref == "zh" || pref == "en" || pref == "vi" { return pref }
+    let sys = (Locale.preferredLanguages.first ?? "en").lowercased()
+    if sys.hasPrefix("zh") { return "zh" }
+    if sys.hasPrefix("vi") { return "vi" }
+    return "en"
+}
+
 func dingcodeText(_ key: String) -> String {
-    let env = dingcodeEnv("LANG") ?? "zh"
-    let lang = (env == "en" || env == "vi") ? env : "zh"
-    let url = Bundle.main.url(forResource: "strings", withExtension: "json")
-        ?? URL(fileURLWithPath: "strings.json")
-    guard let data = try? Data(contentsOf: url),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]],
-          let row = obj[key] else { return key }
-    return row[lang] ?? row["zh"] ?? key
+    let lang = dingcodeEffectiveLang()
+    if cachedStringsCatalog == nil {
+        let url = Bundle.main.url(forResource: "strings", withExtension: "json")
+            ?? URL(fileURLWithPath: "strings.json")
+        if let data = try? Data(contentsOf: url),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]] {
+            cachedStringsCatalog = obj
+        }
+    }
+    guard let row = cachedStringsCatalog?[key] else { return key }
+    return row[lang] ?? row["en"] ?? row["zh"] ?? key
 }
 
 func jsonInt(_ value: Any?) -> Int {
@@ -729,7 +757,7 @@ final class BridgeServer {
         let echo = decision.echo
         if req.method == "OPTIONS" {
             // Preflight. Private-network permission is only for an allowlisted origin.
-            var s = "HTTP/1.1 204 No Content\r\n" +
+            let s = "HTTP/1.1 204 No Content\r\n" +
                     "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
                     "Access-Control-Allow-Headers: Content-Type\r\n" +
                     "Access-Control-Max-Age: 86400\r\n" +
@@ -742,7 +770,7 @@ final class BridgeServer {
             // SSE 订阅流(后台标签节流免疫);keepAlive=true 连接保持由 recv 挂表
             guard let id = Int(req.query["client"] ?? ""), let tok = req.query["token"],
                   clientValid(id, tok) else { return (plain(403, "bad token", echo), false) }
-            var s = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n" +
+            let s = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n" +
                     "Cache-Control: no-cache\r\n" + corsLines(echo) +
                     "Connection: keep-alive\r\n\r\n"
             return (Data(s.utf8) + Data("retry: 3000\n\n".utf8), true)
@@ -925,7 +953,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     var screenW = 0, screenH = 0, imgW = 0, imgH = 0   // 点数 与 截图像素
     var scale: Double = 1
     var scaleY: Double = 1          // 截图像素/点,高单独算;宽高比不一致时不能借用 scale
-    var live = true                 // 默认不冻结画面;导出时才截图
+    var live = true                 // 默认不冻结画面;按需截图在导出时触发
+    var captureThisSession = false  // 截图默认关闭,需要时在工具栏或菜单栏开启
     var passSticky = false
     var trackTimer: Timer?
     var targetFrame = NSRect.zero          // 本轮批注目标屏(光标所在屏)
@@ -1035,47 +1064,120 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     func rebuildStatusBarMenu() {
         guard let item = statusItem else { return }
         let menu = NSMenu()
-        menu.addItem(withTitle: "DingCode 开始批注  ⌥⌘A", action: #selector(toggle), keyEquivalent: "")
-        menu.addItem(withTitle: "交互穿透  ⌥⌘P", action: #selector(togglePass), keyEquivalent: "")
+        menu.addItem(withTitle: "DingCode \(dingcodeText("menu.start"))  ⌥⌘A", action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: "\(dingcodeText("menu.pass"))  ⌥⌘P", action: #selector(togglePass), keyEquivalent: "")
+        let shotDefault = screenshotDefaultEnabled()
+        let shotItem = NSMenuItem(title: dingcodeText(shotDefault ? "menu.shot.on" : "menu.shot.off"),
+                                  action: #selector(toggleDefaultScreenshot), keyEquivalent: "")
+        shotItem.target = self
+        menu.addItem(shotItem)
         if editionAllows("scope") {
-            menu.addItem(withTitle: "检查本次改动", action: #selector(checkScope), keyEquivalent: "")
+            menu.addItem(withTitle: dingcodeText("menu.scope"), action: #selector(checkScope), keyEquivalent: "")
         }
         if editionAllows("verify") {
-            menu.addItem(withTitle: "复核上一批", action: #selector(recaptureLast), keyEquivalent: "")
+            menu.addItem(withTitle: dingcodeText("menu.verify"), action: #selector(recaptureLast), keyEquivalent: "")
         }
         if editionAllows("export") {
-            menu.addItem(withTitle: "导出 GitHub Issue", action: #selector(exportIssue), keyEquivalent: "")
+            menu.addItem(withTitle: dingcodeText("menu.export"), action: #selector(exportIssue), keyEquivalent: "")
         }
         if editionAllows("autofix") {
             let cfg = loadAutoConfig()
-            let autoItem = NSMenuItem(title: cfg.auto ? "自动模式:开" : "自动模式:关", action: #selector(toggleAutoMode), keyEquivalent: "")
+            let autoItem = NSMenuItem(title: dingcodeText(cfg.auto ? "menu.auto.on" : "menu.auto.off"), action: #selector(toggleAutoMode), keyEquivalent: "")
             menu.addItem(autoItem)
             autoMenuItem = autoItem
             let engineItem = NSMenuItem(title: engineMenuTitle(cfg.engine), action: #selector(toggleEngine), keyEquivalent: "")
             menu.addItem(engineItem)
             engineMenuItem = engineItem
-            let runItem = NSMenuItem(title: "自动修复:空闲", action: nil, keyEquivalent: "")
+            let runItem = NSMenuItem(title: dingcodeText("menu.autofix.idle"), action: nil, keyEquivalent: "")
             runItem.isEnabled = false
             menu.addItem(runItem)
             runMenuItem = runItem
-            menu.addItem(withTitle: "撤回最近一轮", action: #selector(autofixRevertRound), keyEquivalent: "")
+            menu.addItem(withTitle: dingcodeText("menu.revert"), action: #selector(autofixRevertRound), keyEquivalent: "")
         } else {
             autoMenuItem = nil
             engineMenuItem = nil
             runMenuItem = nil
         }
-        let axItem = NSMenuItem(title: AXIsProcessTrusted() ? "辅助功能:已允许(控件跟随)" : "辅助功能:未允许,点此请求",
+        let axItem = NSMenuItem(title: dingcodeText(AXIsProcessTrusted() ? "menu.ax.ok" : "menu.ax.need"),
                                 action: #selector(askAX), keyEquivalent: "")
         menu.addItem(axItem)
+
+        let langMenu = NSMenu()
+        let curLangPref = dingcodeLangPreference()
+        for (tag, code, label) in [(0, "auto", dingcodeText("menu.lang.auto")),
+                                   (1, "zh", "中文"),
+                                   (2, "en", "English"),
+                                   (3, "vi", "Tiếng Việt")] {
+            let li = NSMenuItem(title: label, action: #selector(pickLanguage(_:)), keyEquivalent: "")
+            li.tag = tag
+            li.target = self
+            li.state = (curLangPref == code) ? .on : .off
+            langMenu.addItem(li)
+        }
+        let langRoot = NSMenuItem(title: dingcodeText("menu.lang"), action: nil, keyEquivalent: "")
+        langRoot.submenu = langMenu
+        menu.addItem(langRoot)
+
         menu.addItem(.separator())
         let ok = CGPreflightScreenCaptureAccess()
-        let st = NSMenuItem(title: ok ? "屏幕录制权限:正常" : "屏幕录制权限:缺失(截图/OCR 受限)",
+        let st = NSMenuItem(title: dingcodeText(ok ? "menu.screen.ok" : "menu.screen.need"),
                             action: nil, keyEquivalent: "")
         st.isEnabled = false
         menu.addItem(st)
-        menu.addItem(withTitle: "退出", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(withTitle: dingcodeText("menu.quit"), action: #selector(quit), keyEquivalent: "q")
         menu.autoenablesItems = false
         item.menu = menu
+    }
+
+    @objc func pickLanguage(_ sender: NSMenuItem) {
+        let codes = ["auto", "zh", "en", "vi"]
+        let code = (sender.tag >= 0 && sender.tag < codes.count) ? codes[sender.tag] : "auto"
+        let home = dingcodeHome()
+        try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let path = (home as NSString).appendingPathComponent("settings.json")
+        var obj: [String: Any] = [:]
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj = existing
+        }
+        if code == "auto" { obj.removeValue(forKey: "lang") } else { obj["lang"] = code }
+        if let out = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+        rebuildStatusBarMenu()
+        overlay?.annoView.refreshLocalizedUI()
+    }
+
+
+    func screenshotDefaultEnabled() -> Bool {
+        switch dingcodeEnv("SCREENSHOT") {
+        case "1": return true
+        case "0": return false
+        default:
+            let path = (dingcodeHome() as NSString).appendingPathComponent("settings.json")
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return (obj["screenshot"] as? Bool) == true
+            }
+            return false
+        }
+    }
+
+    @objc func toggleDefaultScreenshot() {
+        let next = !screenshotDefaultEnabled()
+        let home = dingcodeHome()
+        try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let path = (home as NSString).appendingPathComponent("settings.json")
+        var obj: [String: Any] = [:]
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj = existing
+        }
+        obj["screenshot"] = next
+        if let out = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+        rebuildStatusBarMenu()
     }
 
 
@@ -1180,7 +1282,9 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
         // 3) 目标屏 = 光标所在屏(多屏语义:批注你正看着的那块屏)
         sessionStart = Date()
-        ocrItems = []; ocrDone = false; shotReady = false
+        shotURL = nil; shotCG = nil
+        captureThisSession = screenshotDefaultEnabled() || CommandLine.arguments.contains("--auto-test")
+        ocrItems = []; ocrDone = !captureThisSession; shotReady = false
 
         let targetScreen = NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
@@ -1243,7 +1347,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         // 4) 实时模式先把透明层盖上,截图留到导出,这样滚动和点击可以交给下层。
         //    非实时(live=false)仍是原来的「先冻截图再画」。
         let pxScale = targetScreen.backingScaleFactor
-        if live {
+        if live || !captureThisSession {
             scale = Double(pxScale)
             scaleY = scale
             imgW = Int((Double(screenW) * scale).rounded())
@@ -1425,12 +1529,26 @@ final class AnnoController: NSObject, NSApplicationDelegate {
                                     completion: completion)
     }
 
-    func finish(copyToPasteboard: Bool, done: (() -> Void)? = nil) {
+    func cancelSession() {
+        overlay?.annoView.noteField?.removeFromSuperview()
+        overlay?.annoView.noteBox?.removeFromSuperview()
+        overlay?.annoView.noteField = nil
+        overlay?.annoView.noteBox = nil
+        overlay?.annoView.noteEditLive = false
+        trackTimer?.invalidate(); trackTimer = nil
+        overlay?.ignoresMouseEvents = false
+        overlay?.orderOut(nil)
+        overlay = nil
+        shotCG = nil
+        shotURL = nil
+    }
+
+    func finish(copyToPasteboard: Bool, forceAutofix: Bool = false, done: (() -> Void)? = nil) {
         guard let view = overlay?.annoView else { done?(); return }
         view.endNoteEditing()
         trackTimer?.invalidate(); trackTimer = nil
         overlay?.ignoresMouseEvents = false
-        if live && shotCG == nil {
+        if live && shotCG == nil && captureThisSession {
             BridgeServer.shared.drain(seconds: 0.4)
             let displayID = (NSScreen.screens.first { $0.frame == targetFrame }
                 ?? NSScreen.main)?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
@@ -1438,12 +1556,18 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             captureDisplay(displayID: displayID, wanted: targetFrame, pxScale: pxScale) { [weak self] cg in
                 guard let self else { done?(); return }
                 self.storeShot(cg)
-                self.writeSession(copy: copyToPasteboard, done: done)
+                self.writeSession(copy: copyToPasteboard, forceAutofix: forceAutofix, done: done)
             }
             return
         }
+        if !captureThisSession && shotCG == nil {
+            ocrDone = true
+            BridgeServer.shared.drain(seconds: 0.4)
+            writeSession(copy: copyToPasteboard, forceAutofix: forceAutofix, done: done)
+            return
+        }
         BridgeServer.shared.drain(seconds: 2.5)   // 排空未决桥请求(无未决则零等待)
-        writeSession(copy: copyToPasteboard, done: done)
+        writeSession(copy: copyToPasteboard, forceAutofix: forceAutofix, done: done)
     }
 
     /// 把刚截到的图记成这轮的底图,并按实际像素尺寸回写 scale。实时模式导出时才走到这里。
@@ -1476,7 +1600,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
     }
 
-    func writeSession(copy copyToPasteboard: Bool, done: (() -> Void)? = nil) {
+    func writeSession(copy copyToPasteboard: Bool, forceAutofix: Bool = false, done: (() -> Void)? = nil) {
         guard let view = overlay?.annoView else { done?(); return }
         let deadline = Date().addingTimeInterval(ocrDone ? 0 : 1.2)
         while !ocrDone && Date() < deadline {
@@ -1491,7 +1615,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
                         .appendingPathComponent("anno-" + stamp() + ".json")
         try? data.write(to: url)
         if editionAllows("scope") { recordHandoffBaseline() }
-        let auto = copyToPasteboard && editionAllows("autofix") && loadAutoConfig().auto
+        let auto = copyToPasteboard && editionAllows("autofix") && (forceAutofix || loadAutoConfig().auto)
         if copyToPasteboard && !auto {
             copyPrompt(data)
         }
@@ -2105,8 +2229,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
               let note = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pins = note["pins"] as? [[String: Any]], !pins.isEmpty else {
             let alert = NSAlert()
-            alert.messageText = "没有可复核的批注"
-            alert.informativeText = "先完成一次批注，再从菜单复核。"
+            alert.messageText = dingcodeText("dlg.verify.empty")
+            alert.informativeText = dingcodeText("dlg.verify.empty_sub")
             alert.runModal()
             return
         }
@@ -2275,7 +2399,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
         guard let note else {
             let alert = NSAlert()
-            alert.messageText = "没有可导出的批注"
+            alert.messageText = dingcodeText("dlg.export.empty")
             alert.runModal()
             return
         }
@@ -2387,7 +2511,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
     func refreshAutoMenu() {
         let cfg = loadAutoConfig()
-        autoMenuItem?.title = cfg.auto ? "自动模式:开" : "自动模式:关"
+        autoMenuItem?.title = dingcodeText(cfg.auto ? "menu.auto.on" : "menu.auto.off")
         engineMenuItem?.title = engineMenuTitle(cfg.engine)
     }
 
@@ -3417,32 +3541,59 @@ final class AnnotationView: NSView {
     // MARK: 钉子备注输入(单字段表单:回车确认 / Esc 或点空白跳过)
 
     var noteField: NSTextField?
+    var noteBox: NSView?
     var noteEditLive = false
 
     func beginNoteEditing(pinIndex: Int, at p: NSPoint) {
         if noteField != nil { endNoteEditing() }
         noteEditLive = false
-        let fx = min(max(8, p.x + 14), max(8, bounds.width - 240))
-        let fy = min(max(p.y - 30, 92), max(92, bounds.height - 34))
-        let f = NSTextField(frame: NSRect(x: fx, y: fy, width: 240, height: 28))
-        f.placeholderString = pinIndex < 0 ? "输入文字，回车确认，Esc 取消" : dingcodeText("note")
-        f.bezelStyle = .roundedBezel
-        f.font = .systemFont(ofSize: 13)
+        let boxW: CGFloat = 280
+        let boxH: CGFloat = 34
+        let fx = min(max(8, p.x + 14), max(8, bounds.width - boxW - 8))
+        let fy = min(max(p.y - 34, 96), max(96, bounds.height - boxH - 8))
+
+        let box = NSView(frame: NSRect(x: fx, y: fy, width: boxW, height: boxH))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.09, blue: 0.11, alpha: 0.96).cgColor
+        box.layer?.cornerRadius = 8
+        box.layer?.borderColor = NSColor(calibratedRed: 0.23, green: 0.51, blue: 0.96, alpha: 1.0).cgColor
+        box.layer?.borderWidth = 1.6
+        box.shadow = NSShadow()
+        box.layer?.shadowColor = NSColor.black.cgColor
+        box.layer?.shadowOpacity = 0.55
+        box.layer?.shadowRadius = 10
+        box.layer?.shadowOffset = CGSize(width: 0, height: -2)
+
+        let f = NSTextField(frame: NSRect(x: 9, y: 6, width: boxW - 18, height: 22))
+        f.appearance = NSAppearance(named: .darkAqua)
+        let ph = pinIndex < 0 ? dingcodeText("text.placeholder") : dingcodeText("note")
+        f.placeholderAttributedString = NSAttributedString(string: ph, attributes: [
+            .foregroundColor: NSColor(calibratedWhite: 0.64, alpha: 1.0),
+            .font: NSFont.systemFont(ofSize: 13),
+        ])
+        f.font = .systemFont(ofSize: 13, weight: .regular)
         f.isEditable = true
         f.isSelectable = true
-        f.isBordered = true
-        f.drawsBackground = true
-        f.backgroundColor = .white
-        f.textColor = .black
+        f.isBordered = false
+        f.isBezeled = false
+        f.focusRingType = .none
+        f.drawsBackground = false
+        f.backgroundColor = .clear
+        f.textColor = .white
         f.tag = pinIndex
         f.target = self
         f.action = #selector(noteCommit(_:))
         f.delegate = self
-        f.wantsLayer = true
-        addSubview(f)
+        box.addSubview(f)
+        addSubview(box)
+        noteBox = box
         noteField = f
         focusNoteField(f)
         DispatchQueue.main.async { [weak self, weak f] in
+            guard let self, let f, self.noteField === f else { return }
+            self.focusNoteField(f)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak f] in
             guard let self, let f, self.noteField === f else { return }
             if self.window?.firstResponder !== f && self.window?.firstResponder !== f.currentEditor() {
                 self.focusNoteField(f)
@@ -3453,9 +3604,18 @@ final class AnnotationView: NSView {
 
     func focusNoteField(_ f: NSTextField) {
         NSApp.activate(ignoringOtherApps: true)
-        window?.makeKey()
+        window?.makeKeyAndOrderFront(nil)
         window?.makeMain()
         _ = window?.makeFirstResponder(f)
+        if f.currentEditor() == nil {
+            f.selectText(nil)
+        }
+        if let ed = f.currentEditor() as? NSTextView {
+            ed.textColor = .white
+            ed.insertionPointColor = .white
+            let len = (f.stringValue as NSString).length
+            ed.selectedRange = NSRange(location: len, length: 0)
+        }
     }
 
     @objc func noteCommit(_ sender: NSTextField) { noteFieldCommit(text: sender.stringValue) }
@@ -3491,9 +3651,12 @@ final class AnnotationView: NSView {
         }
         textAnchor = nil
         let field = f
+        let container = noteBox
         noteField = nil
+        noteBox = nil
         noteEditLive = false
         field.removeFromSuperview()
+        container?.removeFromSuperview()
         window?.makeFirstResponder(self)
         needsDisplay = true
     }
@@ -4233,6 +4396,7 @@ final class AnnotationView: NSView {
     func rememberAnchor(pinId: Int, xPx: Int, yPx: Int,
                         win: (owner: String, title: String, frame: [Int])?) {
         guard controller?.live == true else { return }
+        guard AXIsProcessTrusted() else { return }
         let sx = controller?.scale ?? 1
         let sy = controller?.scaleY ?? sx
         let gx = Double(controller?.cgOriginX ?? 0) + Double(xPx) / sx
@@ -4244,11 +4408,17 @@ final class AnnotationView: NSView {
         host?.alphaValue = 0
         host?.orderOut(nil)
         let el = axHit(gx, gy)
-        host?.orderFront(nil)
+        host?.makeKeyAndOrderFront(nil)
         host?.alphaValue = 1
-        if let editing {
+        if let editing, noteField === editing {
             focusNoteField(editing)
-            noteEditLive = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak editing] in
+                guard let self, let editing, self.noteField === editing else { return }
+                if self.window?.firstResponder !== editing && self.window?.firstResponder !== editing.currentEditor() {
+                    self.focusNoteField(editing)
+                }
+                self.noteEditLive = true
+            }
         }
         guard let el, let f = axFrame(el) else { return }
         let big = f.w > bounds.width * 0.72 && f.h > bounds.height * 0.72
@@ -4360,131 +4530,316 @@ final class AnnotationView: NSView {
     }
     var toolBarAdded = false
     var modeSelectBtn: NSButton?
+    var shotToggleBtn: NSButton?
     var modeArrowBtn: NSButton?
     var modeBoxBtn: NSButton?
     var modeEllipseBtn: NSButton?
     var modeSpotBtn: NSButton?
     var modeTextBtn: NSButton?
+    var colorBtns: [(String, NSButton)] = []
+    var widthBtns: [(Int, NSButton)] = []
+    var undoBtn: NSButton?
+    var clearBtn: NSButton?
+    var cancelBtn: NSButton?
+    var doneBtn: NSButton?
+    var runCliBtn: NSButton?
     var modeHintLabel: NSTextField?
 
     func modeHint(_ mode: Int) -> String {
         if !editionAllows("marks") {
-            switch mode {
-            case 0: return "选择：点已有钉子选中，拖动移动，Delete 删除"
-            default: return "定位钉：点击屏幕落钉（B 缺陷 / C 改动 / Q 疑问，Esc 完成）"
-            }
+            return mode == 0 ? dingcodeText("hint.select.community") : dingcodeText("hint.pin")
         }
         switch mode {
-        case 0: return "选择：点已有标记出现黄手柄，拖动移动，Delete 删除，双击文字编辑"
-        case 1: return "箭头：按住拖拽画箭头；轻点仍落一颗钉"
-        case 2: return "方框：按住拖拽画矩形；轻点仍落一颗钉"
-        case 3: return "椭圆：按住拖拽画椭圆；轻点仍落一颗钉"
-        case 4: return "聚光：按住拖拽框出亮区；轻点仍落一颗钉"
-        case 5: return "文字：在画面上点一下，输入后回车确认，Esc 取消"
+        case 0: return dingcodeText("hint.select")
+        case 1: return dingcodeText("hint.arrow")
+        case 2: return dingcodeText("hint.box")
+        case 3: return dingcodeText("hint.ellipse")
+        case 4: return dingcodeText("hint.spot")
+        case 5: return dingcodeText("hint.text")
         default: return ""
         }
     }
 
-    func installToolBar() {
+    func refreshLocalizedUI() {
         let marks = editionAllows("marks")
-        let bar = DragBar(frame: NSRect(x: bounds.midX - 560, y: 16, width: 1120, height: 44))
-        bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.88).cgColor
-        bar.layer?.cornerRadius = 10
-        bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
-        bar.layer?.borderWidth = 1
-
-        var x: CGFloat = 12
-        // 0选择 1箭头 2方框 3椭圆 4聚光 5文字。单击(非选择/文字)仍落钉。
-        let sel = textBtn("选择", frame: NSRect(x: x, y: 8, width: 52, height: 28))
-        sel.tag = 20; sel.action = #selector(pickMode(_:)); sel.target = self
-        sel.toolTip = marks ? "点已有标记选中，拖动移动，Delete 删除，双击文字编辑" : "点已有钉子选中，拖动移动，Delete 删除"
-        bar.addSubview(sel); modeSelectBtn = sel; x += 56
+        modeSelectBtn?.toolTip = dingcodeText(marks ? "select" : "hint.select.community")
         if marks {
-            let a = textBtn("➜ 箭头", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-            a.tag = 21; a.action = #selector(pickMode(_:)); a.target = self
-            a.toolTip = "按住拖拽画箭头；轻点仍落一颗钉"
-            bar.addSubview(a); modeArrowBtn = a; x += 74
-            let b = textBtn("▭ 方框", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-            b.tag = 22; b.action = #selector(pickMode(_:)); b.target = self
-            b.toolTip = "按住拖拽画矩形；轻点仍落一颗钉"
-            bar.addSubview(b); modeBoxBtn = b; x += 74
-            let e = textBtn("◯ 椭圆", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-            e.tag = 23; e.action = #selector(pickMode(_:)); e.target = self
-            e.toolTip = "按住拖拽画椭圆；轻点仍落一颗钉"
-            bar.addSubview(e); modeEllipseBtn = e; x += 74
-            let spot = textBtn("◉ 聚光", frame: NSRect(x: x, y: 8, width: 70, height: 28))
-            spot.tag = 24; spot.action = #selector(pickMode(_:)); spot.target = self
-            spot.toolTip = "按住拖拽框出亮区；轻点仍落一颗钉"
-            bar.addSubview(spot); modeSpotBtn = spot; x += 74
-            let tx = textBtn("T 文字", frame: NSRect(x: x, y: 8, width: 64, height: 28))
-            tx.tag = 25; tx.action = #selector(pickMode(_:)); tx.target = self
-            tx.toolTip = "在画面上点一下，输入后回车确认，Esc 取消"
-            bar.addSubview(tx); modeTextBtn = tx; x += 72
-
-            let colorTips = ["红色", "黄色", "青色"]
-            for (i, pair) in [("red", 1), ("yellow", 2), ("cyan", 3)].enumerated() {
-                let dot = colorDot(colorNamed(pair.0), frame: NSRect(x: x, y: 12, width: 20, height: 20))
-                dot.action = #selector(pickColor(_:)); dot.tag = pair.1
-                dot.target = self
-                dot.toolTip = colorTips[i]
-                bar.addSubview(dot); x += 26
+            modeArrowBtn?.toolTip = dingcodeText("arrow")
+            modeBoxBtn?.toolTip = dingcodeText("box")
+            modeEllipseBtn?.toolTip = dingcodeText("ellipse")
+            modeSpotBtn?.toolTip = dingcodeText("spot")
+            modeTextBtn?.toolTip = dingcodeText("text")
+            let colorKeys = ["red": "color.red", "yellow": "color.yellow", "cyan": "color.cyan"]
+            for (name, btn) in colorBtns {
+                btn.toolTip = dingcodeText(colorKeys[name] ?? name)
             }
-            x += 8
-            let widthTips = ["细线", "中线", "粗线"]
-            for (i, pair) in [(2, 11), (4, 12), (6, 13)].enumerated() {
-                let w = textBtn("—", frame: NSRect(x: x, y: 8, width: 34, height: 28))
-                w.tag = pair.1; w.action = #selector(pickWidth(_:)); w.target = self
-                w.toolTip = widthTips[i]
-                bar.addSubview(w); x += 36
+            let widthKeys: [Int: String] = [2: "width.thin", 4: "width.medium", 6: "width.thick"]
+            for (w, btn) in widthBtns {
+                btn.toolTip = dingcodeText(widthKeys[w] ?? "width.medium")
             }
         } else {
-            let pinBtn = textBtn("定位钉", frame: NSRect(x: x, y: 8, width: 64, height: 28))
-            pinBtn.tag = 21; pinBtn.action = #selector(pickMode(_:)); pinBtn.target = self
-            pinBtn.toolTip = "点击屏幕落一颗定位钉（B 缺陷 / C 改动 / Q 疑问）"
-            bar.addSubview(pinBtn); modeArrowBtn = pinBtn; x += 68
+            modeArrowBtn?.toolTip = dingcodeText("pin")
         }
-        refreshModeButtons()
-        x += 10
-        let acts: [(String, Selector, String)] = [
-            ("⌘Z撤销", #selector(undo), "撤销上一笔"),
-            ("清空", #selector(clearAll), "清除画面上的全部标记"),
-            ("复制JSON", #selector(copyJSON), "把当前批注复制到剪贴板"),
-            ("完成✓", #selector(doneNow), "结束这一批并保存"),
-        ]
-        for (t, sel, tip) in acts {
-            let w = CGFloat(t.count * 15 + 20)
-            let btn = textBtn(t, frame: NSRect(x: x, y: 8, width: w, height: 28))
-            btn.action = sel; btn.target = self
-            btn.toolTip = tip
-            bar.addSubview(btn); x += w + 8
+        refreshShotButton()
+        undoBtn?.toolTip = dingcodeText("undo")
+        clearBtn?.toolTip = dingcodeText("clear")
+        cancelBtn?.toolTip = dingcodeText("discard")
+        doneBtn?.toolTip = dingcodeText("done")
+        #if !APPSTORE
+        if let rb = runCliBtn {
+            let eng = controller?.loadAutoConfig().engine ?? "claude"
+            rb.toolTip = "\(dingcodeText("run_cli")) (\(eng))"
         }
-        let barW = x + 4
-        bar.frame = NSRect(x: max(8, bounds.midX - barW / 2), y: 16, width: barW, height: 44)
+        #endif
+        updateHintPill()
+    }
+
+    func updateHintPill() {
+        guard let hint = modeHintLabel else { return }
+        let txt = modeHint(drawMode)
+        hint.stringValue = txt
+        let w = min(bounds.width - 24, max(220, ceil((txt as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        ]).width) + 28))
+        hint.frame = NSRect(x: max(12, bounds.midX - w / 2), y: 72, width: w, height: 24)
+    }
+
+    private func toolbarDivider(x: CGFloat) -> NSView {
+        let div = NSView(frame: NSRect(x: x, y: 12, width: 1, height: 24))
+        div.wantsLayer = true
+        div.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        return div
+    }
+
+    private func symbolBtn(_ symbol: String, size: CGFloat = 15, weight: NSFont.Weight = .medium,
+                           frame: NSRect, tint: NSColor = .white) -> NSButton {
+        let b = NSButton(title: "", target: self, action: nil)
+        b.frame = frame
+        b.isBordered = false
+        b.imagePosition = .imageOnly
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 8
+        b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+            img.isTemplate = true
+            b.image = img
+        }
+        b.contentTintColor = tint
+        return b
+    }
+
+    private func slashedCameraImage() -> NSImage {
+        let size = NSSize(width: 20, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            if let cam = NSImage(systemSymbolName: "camera", accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                let s = cam.size
+                let dst = NSRect(x: (rect.width - s.width) / 2, y: (rect.height - s.height) / 2, width: s.width, height: s.height)
+                cam.draw(in: dst, from: .zero, operation: .sourceOver, fraction: 0.9)
+            }
+            let slash = NSBezierPath()
+            slash.move(to: NSPoint(x: 2.5, y: rect.height - 2.5))
+            slash.line(to: NSPoint(x: rect.width - 2.5, y: 2.5))
+            slash.lineWidth = 2.0
+            slash.lineCapStyle = .round
+            NSColor.white.setStroke()
+            slash.stroke()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    private func strokeBarImage(thickness: CGFloat) -> NSImage {
+        let size = NSSize(width: 18, height: 14)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let y = (rect.height - thickness) / 2
+            let barRect = NSRect(x: 1, y: y, width: rect.width - 2, height: thickness)
+            let path = NSBezierPath(roundedRect: barRect, xRadius: thickness / 2, yRadius: thickness / 2)
+            NSColor.white.setFill()
+            path.fill()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    func installToolBar() {
+        let marks = editionAllows("marks")
+        let bar = DragBar(frame: NSRect(x: bounds.midX - 360, y: 16, width: 720, height: 48))
+        bar.wantsLayer = true
+        bar.layer?.backgroundColor = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 0.94).cgColor
+        bar.layer?.cornerRadius = 12
+        bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.26).cgColor
+        bar.layer?.borderWidth = 1
+        bar.shadow = NSShadow()
+        bar.layer?.shadowColor = NSColor.black.cgColor
+        bar.layer?.shadowOpacity = 0.55
+        bar.layer?.shadowRadius = 14
+        bar.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        var x: CGFloat = 10
+        let btnW: CGFloat = 34
+        let btnH: CGFloat = 32
+        let btnY: CGFloat = 8
+        let gap: CGFloat = 4
+
+        // Zone 1: Tools (Preview Markup / PPT style vector icons)
+        let sel = symbolBtn("cursorarrow", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
+        sel.tag = 20; sel.action = #selector(pickMode(_:))
+        bar.addSubview(sel); modeSelectBtn = sel; x += btnW + gap
+
+        if marks {
+            let toolSpecs: [(String, Int, (NSButton) -> Void)] = [
+                ("arrow.up.right", 21, { self.modeArrowBtn = $0 }),
+                ("rectangle", 22, { self.modeBoxBtn = $0 }),
+                ("oval", 23, { self.modeEllipseBtn = $0 }),
+                ("viewfinder", 24, { self.modeSpotBtn = $0 }),
+                ("character.textbox", 25, { self.modeTextBtn = $0 }),
+            ]
+            for (sym, tag, assign) in toolSpecs {
+                let b = symbolBtn(sym, size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
+                b.tag = tag; b.action = #selector(pickMode(_:))
+                bar.addSubview(b); assign(b); x += btnW + gap
+            }
+
+            // Divider -> Zone 2: Style (colors + genuine 3-thickness stroke bars)
+            x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
+            colorBtns = []
+            for (name, tag) in [("red", 1), ("yellow", 2), ("cyan", 3)] {
+                let dot = colorDot(colorNamed(name), frame: NSRect(x: x, y: 14, width: 20, height: 20))
+                dot.action = #selector(pickColor(_:)); dot.tag = tag; dot.target = self
+                bar.addSubview(dot)
+                colorBtns.append((name, dot))
+                x += 26
+            }
+            x += 6
+            widthBtns = []
+            for (widthVal, barH, tag) in [(2, CGFloat(1.8), 11), (4, CGFloat(3.8), 12), (6, CGFloat(6.5), 13)] {
+                let wb = NSButton(title: "", target: self, action: #selector(pickWidth(_:)))
+                wb.frame = NSRect(x: x, y: btnY, width: 30, height: btnH)
+                wb.isBordered = false
+                wb.imagePosition = .imageOnly
+                wb.image = strokeBarImage(thickness: barH)
+                wb.contentTintColor = .white
+                wb.wantsLayer = true
+                wb.layer?.cornerRadius = 8
+                wb.tag = tag
+                bar.addSubview(wb)
+                widthBtns.append((widthVal, wb))
+                x += 34
+            }
+        } else {
+            let pinBtn = symbolBtn("mappin.and.ellipse", size: 16, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
+            pinBtn.tag = 21; pinBtn.action = #selector(pickMode(_:))
+            bar.addSubview(pinBtn); modeArrowBtn = pinBtn; x += btnW + gap
+        }
+
+        // Divider -> Zone 3: On-demand screenshot toggle
+        x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
+        let shotBtn = symbolBtn("camera", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: 36, height: btnH))
+        shotBtn.action = #selector(toggleSessionScreenshot)
+        bar.addSubview(shotBtn); shotToggleBtn = shotBtn; x += 40
+
+        // Divider -> Zone 4: Actions (Undo / Clear / Discard / Green Done+Copy / Direct AI CLI Run)
+        x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
+        let uBtn = symbolBtn("arrow.uturn.backward", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
+        uBtn.action = #selector(undo)
+        bar.addSubview(uBtn); undoBtn = uBtn; x += btnW + gap
+
+        let cBtn = symbolBtn("trash", size: 15, weight: .medium, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
+        cBtn.action = #selector(clearAll)
+        bar.addSubview(cBtn); clearBtn = cBtn; x += btnW + gap
+
+        let xBtn = symbolBtn("xmark", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH), tint: NSColor.white.withAlphaComponent(0.82))
+        xBtn.action = #selector(discardNow)
+        bar.addSubview(xBtn); cancelBtn = xBtn; x += btnW + 8
+
+        let dBtn = symbolBtn("checkmark", size: 17, weight: .bold, frame: NSRect(x: x, y: btnY, width: 48, height: btnH), tint: .white)
+        dBtn.action = #selector(doneNow)
+        dBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.64, blue: 0.29, alpha: 1.0).cgColor
+        dBtn.layer?.cornerRadius = 8
+        bar.addSubview(dBtn); doneBtn = dBtn; x += 52
+
+
+        let barW = x + 6
+        bar.frame = NSRect(x: max(8, bounds.midX - barW / 2), y: 16, width: barW, height: 48)
         addSubview(bar)
+
         let hint = NSTextField(labelWithString: modeHint(drawMode))
-        hint.frame = NSRect(x: max(8, bounds.midX - 340), y: 64, width: 680, height: 22)
         hint.alignment = .center
-        hint.font = .systemFont(ofSize: 13, weight: .medium)
+        hint.font = .systemFont(ofSize: 12.5, weight: .medium)
         hint.textColor = .white
         hint.drawsBackground = true
-        hint.backgroundColor = NSColor.black.withAlphaComponent(0.72)
+        hint.backgroundColor = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.86)
         hint.isBezeled = false
         hint.isEditable = false
+        hint.wantsLayer = true
+        hint.layer?.cornerRadius = 7
+        hint.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        hint.layer?.borderWidth = 1
         addSubview(hint)
         modeHintLabel = hint
+
+        refreshModeButtons()
+        refreshColorButtons()
+        refreshWidthButtons()
+        refreshLocalizedUI()
+    }
+
+    @objc func toggleSessionScreenshot() {
+        guard let c = controller else { return }
+        c.captureThisSession.toggle()
+        refreshShotButton()
+    }
+
+    func refreshShotButton() {
+        let on = controller?.captureThisSession == true
+        if on {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+            if let img = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                img.isTemplate = true
+                shotToggleBtn?.image = img
+            }
+            shotToggleBtn?.contentTintColor = .black
+            shotToggleBtn?.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.68, blue: 0.08, alpha: 1.0).cgColor
+        } else {
+            shotToggleBtn?.image = slashedCameraImage()
+            shotToggleBtn?.contentTintColor = NSColor.white.withAlphaComponent(0.75)
+            shotToggleBtn?.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        }
+        shotToggleBtn?.toolTip = dingcodeText(on ? "shot.on" : "shot.off")
     }
 
     func refreshModeButtons() {
+        let activeBlue = NSColor(calibratedRed: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)
         for (btn, mode) in [(modeSelectBtn, 0), (modeArrowBtn, 1), (modeBoxBtn, 2),
                             (modeEllipseBtn, 3), (modeSpotBtn, 4), (modeTextBtn, 5)] {
             let on = drawMode == mode
-            btn?.layer?.backgroundColor = (on ? NSColor.systemYellow : NSColor.white.withAlphaComponent(0.96)).cgColor
-            btn?.layer?.borderColor = NSColor.black.cgColor
-            btn?.layer?.borderWidth = on ? 2 : 0
-            btn?.layer?.cornerRadius = 6
+            btn?.layer?.backgroundColor = (on ? activeBlue : NSColor.white.withAlphaComponent(0.08)).cgColor
+            btn?.contentTintColor = on ? .white : NSColor.white.withAlphaComponent(0.86)
+            btn?.layer?.borderColor = (on ? NSColor.white.withAlphaComponent(0.55) : NSColor.clear).cgColor
+            btn?.layer?.borderWidth = on ? 1.2 : 0
         }
-        modeHintLabel?.stringValue = modeHint(drawMode)
+        updateHintPill()
+    }
+
+    func refreshColorButtons() {
+        for (name, dot) in colorBtns {
+            let on = curColor == name
+            dot.layer?.borderColor = (on ? NSColor.white : NSColor.white.withAlphaComponent(0.35)).cgColor
+            dot.layer?.borderWidth = on ? 2.5 : 1.2
+        }
+    }
+
+    func refreshWidthButtons() {
+        let activeBlue = NSColor(calibratedRed: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)
+        for (w, btn) in widthBtns {
+            let on = curWidth == w
+            btn.layer?.backgroundColor = (on ? activeBlue : NSColor.white.withAlphaComponent(0.08)).cgColor
+            btn.contentTintColor = on ? .white : NSColor.white.withAlphaComponent(0.75)
+        }
     }
 
     @objc func pickMode(_ s: NSButton) {
@@ -4497,34 +4852,22 @@ final class AnnotationView: NSView {
     func colorDot(_ c: NSColor, frame: NSRect) -> NSButton {
         let b = NSButton(title: "", target: nil, action: nil)
         b.frame = frame
-        b.bezelStyle = .texturedRounded
+        b.isBordered = false
         b.wantsLayer = true
         b.layer?.backgroundColor = c.cgColor
         b.layer?.cornerRadius = 10
-        b.layer?.borderColor = NSColor.white.withAlphaComponent(0.6).cgColor
-        b.layer?.borderWidth = 1.5
-        return b
-    }
-    func textBtn(_ t: String, frame: NSRect) -> NSButton {
-        let b = NSButton(title: t, target: nil, action: nil)
-        b.frame = frame
-        b.isBordered = false
-        b.wantsLayer = true
-        b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.96).cgColor
-        b.layer?.cornerRadius = 6
-        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        b.font = font
-        b.contentTintColor = .black
-        b.attributedTitle = NSAttributedString(string: t, attributes: [
-            .foregroundColor: NSColor.black, .font: font])
+        b.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        b.layer?.borderWidth = 1.2
         return b
     }
 
     @objc func pickColor(_ s: NSButton) {
         curColor = ["red", "yellow", "cyan"][max(0, s.tag - 1)]
+        refreshColorButtons()
     }
     @objc func pickWidth(_ s: NSButton) {
         curWidth = [2, 4, 6][max(0, s.tag - 11)]
+        refreshWidthButtons()
     }
     @objc func copyJSON() {
         guard let c = controller else { return }
@@ -4534,8 +4877,9 @@ final class AnnotationView: NSView {
         let text = String(data: data, encoding: .utf8) ?? ""
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(c.handoffPrompt(text), forType: .string)
-        flashBubble("JSON 已复制(\(items.count) 笔)")
+        flashBubble("\(dingcodeText("copied.toast")) (\(items.count))")
     }
+    @objc func discardNow() { controller?.cancelSession() }
     @objc func doneNow() { controller?.finish(copyToPasteboard: true) }
 
     var labelObstacles: [LayoutRect] = []

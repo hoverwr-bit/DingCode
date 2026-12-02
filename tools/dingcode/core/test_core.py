@@ -14,7 +14,7 @@ HAVE_GIT = shutil.which("git") is not None
 requires_git = unittest.skipUnless(HAVE_GIT, "git not available")
 
 from core.i18n import t
-from core.update import check_update, current_version
+from core.update import check_update, current_version, is_newer_version
 from core.layout import layout_callouts
 from core.schema import normalize_note, normalize_pin
 from core.sync import folder_set_status, list_folder_pins, list_pins, load_settings, publish_folder, publish_note, set_pin_status
@@ -108,13 +108,17 @@ class FolderSyncTests(unittest.TestCase):
 class LanguageTests(unittest.TestCase):
     def test_catalog_has_three_languages_and_update_stays_offline(self):
         from core.i18n import catalog
-        self.assertEqual(current_version(), "0.1.0")
+        self.assertEqual(current_version(), "0.1.1")
         old = os.environ.pop("DINGAI_UPDATE", None)
         lang = os.environ.get("DINGAI_LANG")
         os.environ["DINGAI_LANG"] = "vi"
         try:
             self.assertEqual(t("save"), "Lưu")
             self.assertFalse(check_update()["checked"])
+            self.assertTrue(is_newer_version("0.2.0", "0.1.0"))
+            self.assertTrue(is_newer_version("v0.1.10", "0.1.2"))
+            self.assertFalse(is_newer_version("0.1.0", "0.1.0"))
+            self.assertFalse(is_newer_version("0.0.9", "0.1.0"))
             cat = catalog()
             for key in ("license.title", "license.community", "license.pro", "license.team",
                         "license.install", "license.invalid", "license.expired",
