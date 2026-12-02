@@ -1,8 +1,34 @@
 # DingCode
 
-**给写代码的 AI 用的屏幕定位钉。** 在任意 App 或网页上点一下，你的 coding agent 拿到的是一段机器可读的 JSON，而不是一句“改左上角那个按钮”。
+**Point AI coding agents directly at any UI bug — without pasting full-screen screenshots.**
 
-DingCode drops pins on any app or web page and exports JSON: app, window, pixel coordinates, nearby OCR text and, inside a browser, the DOM element under the pin. Paste it into Claude Code, Codex, Cursor, Gemini CLI or any other agent, or let the agent read it through the built-in MCP server.
+DingCode is a lightweight native UI pin and handoff tool (**885 KB** Swift + AppKit on macOS, native WPF on Windows, plus Linux) built for **Claude Code, Cursor, Codex, and Gemini CLI**. Press `⌥⌘A` (`Ctrl+Alt+A` on Windows), click any UI element, and send exact pixel coordinates, on-device OCR text, app/window metadata, and DOM selectors via clipboard or a built-in zero-dependency stdio MCP server (`dingcode mcp`) — with screenshots **OFF by default** to save context tokens.
+
+> **中文简介**：给写代码的 AI 用的屏幕定位钉。在任意 App 或网页按 `⌥⌘A` 点一下，直接把像素坐标、本地 OCR 文字与网页 DOM 锚点打包成结构化 JSON / MCP 交给 Claude Code、Cursor、Codex 或 Gemini CLI，告别“把左上角第二个按钮往下挪一点”。
+>
+> Website: [dingcode.dingkit.dev](https://dingcode.dingkit.dev) · License: MIT (Community) · Privacy: Zero telemetry, on-device OCR · Latest: [v0.1.2](https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.2)
+
+## Why DingCode instead of pasting screenshots?
+
+| Approach | Context / Token Footprint | Spatial Precision | Agent Scope Discipline | Runtime Overhead |
+| :--- | :--- | :--- | :--- | :--- |
+| **Full-screen PNG screenshots** | High (base64 images accumulate in context) | Visual guesswork | Agent often edits unrelated files | Manual capture + drag/drop |
+| **Browser DevTools only** | Low | DOM only (web pages only) | None built-in | Web-only; manual copy |
+| **DingCode (default mode)** | **Minimal (screenshots OFF by default)** | **Exact pixel coords + local OCR + DOM** | **5 built-in handoff rules** | **885 KB native overlay (`⌥⌘A`)** |
+
+## What Every Pin Sends to Your AI Agent
+
+1. **Structured target context**: app & window title, exact click coordinates, nearby local OCR text (Apple Vision on macOS / Windows OCR), and DOM selector when pinning web pages.
+2. **5 anti-drift handoff rules**:
+   - Smallest change that fixes the pin
+   - Follow repo conventions first
+   - Touch only pinned element code
+   - No new dependencies unless explained
+   - Explain diff & verification
+
+## Native Stdio MCP Server (`dingcode mcp`)
+
+DingCode ships a built-in stdio MCP server written in **pure Python standard library** (zero `pip install` dependencies), exposing UI pins, handoff payloads, and fix status updates across **Claude Code, Cursor, Codex, and Gemini CLI** (plus git scope checks and Team batch pulls in Pro/Team).
 
 This repository is **DingCode Community**: free and open source under the MIT license.
 
@@ -65,6 +91,12 @@ Everything stays on your machine. The macOS app listens on `127.0.0.1:8763` only
 ## JSON contract
 
 Desktop notes use `schema: "dingcode-desktop-v1"`. `pins[].x_px` / `y_px` are screenshot pixels with a top-left origin, plus `window_nx` / `window_ny`, `ocr_nearby`, optional `note`, `window`, `page` (from the browser bridge), `pin_type` (`bug` | `change` | `question`) and `status` (`open` | `ai-fixed` | `confirmed`). Details in [ARCHITECTURE.md](tools/dingcode/ARCHITECTURE.md).
+
+## FAQ
+
+- **Why are screenshots OFF by default?** Most UI alignment, copy, and layout fixes only need coordinates, nearby text, and DOM selector — keeping screenshots optional (toggleable per session on the toolbar) avoids context-window bloat.
+- **Does DingCode phone home or collect analytics?** No. OCR runs locally on-device, telemetry is zero, and optional Pro ($19 one-time) uses offline Ed25519 signed license keys (`DC2`) with no phone-home DRM.
+- **Can small teams use it for staging reviews?** Yes. Team mode ($9/seat, self-hosted) uses 1-click `DCT1` invite codes so PM/QA can pin staging bugs and lead engineers can pull batched pins via CLI/MCP and close them with the fix commit SHA.
 
 ## License
 
