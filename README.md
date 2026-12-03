@@ -6,7 +6,15 @@ DingCode is a lightweight native UI pin and handoff tool (**885 KB** Swift + App
 
 > **中文简介**：给写代码的 AI 用的屏幕定位钉。在任意 App 或网页按 `⌥⌘A` 点一下，直接把像素坐标、本地 OCR 文字与网页 DOM 锚点打包成结构化 JSON / MCP 交给 Claude Code、Cursor、Codex 或 Gemini CLI，告别“把左上角第二个按钮往下挪一点”。
 >
-> Website: [dingcode.dingkit.dev](https://dingcode.dingkit.dev) · License: MIT (Community) · Privacy: Zero telemetry, on-device OCR · Latest: [v0.1.2](https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.2)
+> Website & Live Interactive Demo: [dingkit.dev](https://dingkit.dev) · Product & Pro: [dingcode.dingkit.dev](https://dingcode.dingkit.dev) · Watch 22s Demo: [YouTube](https://youtu.be/j9uU4491WQ0) · License: MIT (Community) · Latest: [v0.1.2](https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.2)
+
+### Quick Install (macOS Apple-Notarized, 885 KB)
+
+```bash
+brew install --cask hoverwr-bit/tap/dingcode
+```
+
+Or try the **interactive pin-to-AI sandbox** right in your browser (no install) at **[dingkit.dev](https://dingkit.dev)**, or watch the **[22-second demo video on YouTube](https://youtu.be/j9uU4491WQ0)**.
 
 ## Why DingCode instead of pasting screenshots?
 
