@@ -94,6 +94,7 @@ Desktop notes use `schema: "dingcode-desktop-v1"`. `pins[].x_px` / `y_px` are sc
 
 ## FAQ
 
+- **How is DingCode different from built-in IDE sidebar comments or Chrome DevTools MCP?** Built-in comments are locked inside one IDE's embedded view and require running that IDE. DingCode (`⌥⌘A` / `Ctrl+Alt+A`) works OS-wide over any browser, Figma, native desktop app, internal ERP, or remote desktop; stays agent-neutral across Claude Code, Cursor, Codex, Gemini CLI, and Antigravity via stdio MCP; lets non-coding PM/QA teammates pin staging bugs into triaged batches (Team); and adds opt-in screenshots, local OCR privacy redaction, spotlight markup, and a rollback workbench.
 - **Why are screenshots OFF by default?** Most UI alignment, copy, and layout fixes only need coordinates, nearby text, and DOM selector — keeping screenshots optional (toggleable per session on the toolbar) avoids context-window bloat.
 - **Does DingCode phone home or collect analytics?** No. OCR runs locally on-device, telemetry is zero, and optional Pro ($19 one-time) uses offline Ed25519 signed license keys (`DC2`) with no phone-home DRM.
 - **Can small teams use it for staging reviews?** Yes. Team mode ($9/seat, self-hosted) uses 1-click `DCT1` invite codes so PM/QA can pin staging bugs and lead engineers can pull batched pins via CLI/MCP and close them with the fix commit SHA.
