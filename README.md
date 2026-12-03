@@ -84,6 +84,12 @@ python3 tools/dingcode/dingcode mcp                 # stdio MCP server for your 
 
 Every clipboard export is a prompt: the handoff rules, then the JSON note. Override the rules per project in `.dingcode/handoff-rules.md`, or user-wide in `~/DingCode/handoff-rules.md`.
 
+### MCP Server Directory (Glama)
+
+You can browse DingCode's MCP server metadata, inspect tools, and check quality scores on [Glama MCP Server Directory](https://glama.ai/mcp/servers/hoverwr-bit/DingCode):
+
+[![DingCode MCP server](https://glama.ai/mcp/servers/hoverwr-bit/DingCode/badges/score.svg)](https://glama.ai/mcp/servers/hoverwr-bit/DingCode)
+
 ## Privacy
 
 Everything stays on your machine. The macOS app listens on `127.0.0.1:8763` only, for the page bridge. The update check runs only when `DINGCODE_UPDATE=1`. No telemetry.
