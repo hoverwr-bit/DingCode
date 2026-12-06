@@ -2,6 +2,15 @@
 
 **Point AI coding agents directly at any UI bug — without pasting full-screen screenshots.**
 
+<p align="center">
+  <a href="https://dingkit.dev">
+    <img src="https://dingkit.dev/demo-dingcode.gif" alt="DingCode 22s demo: drop a pin on any UI bug and send structured ~96-token JSON + MCP to Claude Code" width="720" />
+  </a>
+</p>
+<p align="center">
+  <em>Click the preview to try the live browser pin-to-AI sandbox at <a href="https://dingkit.dev">dingkit.dev</a> · Watch 1080p on <a href="https://youtu.be/j9uU4491WQ0">YouTube</a></em>
+</p>
+
 DingCode is a lightweight native UI pin and handoff tool (**885 KB** Swift + AppKit on macOS, native WPF on Windows, plus Linux) built for **Claude Code, Cursor, Codex, and Gemini CLI**. Press `⌥⌘A` (`Ctrl+Alt+A` on Windows), click any UI element, and send exact pixel coordinates, on-device OCR text, app/window metadata, and DOM selectors via clipboard or a built-in zero-dependency stdio MCP server (`dingcode mcp`) — with screenshots **OFF by default** to save context tokens.
 
 > **中文简介**：给写代码的 AI 用的屏幕定位钉。在任意 App 或网页按 `⌥⌘A` 点一下，直接把像素坐标、本地 OCR 文字与网页 DOM 锚点打包成结构化 JSON / MCP 交给 Claude Code、Cursor、Codex 或 Gemini CLI，告别“把左上角第二个按钮往下挪一点”。
