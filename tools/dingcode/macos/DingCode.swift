@@ -971,6 +971,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     var scaleY: Double = 1          // 截图像素/点,高单独算;宽高比不一致时不能借用 scale
     var live = true                 // 默认不冻结画面;按需截图在导出时触发
     var captureThisSession = false  // 截图默认关闭,需要时在工具栏或菜单栏开启
+    var guidesEnabled = true        // XY 全屏辅助线默认开启,可在工具栏或按 X 切换
     var passSticky = false
     var trackTimer: Timer?
     var targetFrame = NSRect.zero          // 本轮批注目标屏(光标所在屏)
@@ -1169,6 +1170,32 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     }
 
 
+    func guidesDefaultEnabled() -> Bool {
+        let path = (dingcodeHome() as NSString).appendingPathComponent("settings.json")
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let v = obj["guides"] as? Bool {
+            return v
+        }
+        return true
+    }
+
+    func setGuidesEnabled(_ next: Bool) {
+        guidesEnabled = next
+        let home = dingcodeHome()
+        try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        let path = (home as NSString).appendingPathComponent("settings.json")
+        var obj: [String: Any] = [:]
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj = existing
+        }
+        obj["guides"] = next
+        if let out = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
     func screenshotDefaultEnabled() -> Bool {
         switch dingcodeEnv("SCREENSHOT") {
         case "1": return true
@@ -1318,6 +1345,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let gen = sessionGen
         shotURL = nil; shotCG = nil
         captureThisSession = screenshotDefaultEnabled() || CommandLine.arguments.contains("--auto-test")
+        guidesEnabled = guidesDefaultEnabled()
         ocrItems = []; ocrDone = false; shotReady = false
         screenPermMissing = !CGPreflightScreenCaptureAccess()
         rebuildStatusBarMenu()
@@ -3480,6 +3508,7 @@ final class AnnotationWindow: NSWindow {
         backgroundColor = .clear
         level = .screenSaver
         ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isMovable = false
         hasShadow = false
@@ -3520,6 +3549,8 @@ final class AnnotationView: NSView {
     var draftFrom: NSPoint?
     var draftTo: NSPoint?
     var hoverPoint: NSPoint?
+    var hoverHudRect: NSRect = .zero
+    var lastHoverWinRefresh = Date.distantPast
     var curColor = "red"
     var pinType = "bug"
     var curWidth = 4
@@ -3630,13 +3661,38 @@ final class AnnotationView: NSView {
             addBox(from: from, to: to, shape: shape)
         }
     }
+    private func invalidateHover(at p: NSPoint) {
+        if controller?.guidesEnabled == true {
+            setNeedsDisplay(NSRect(x: 0, y: p.y - 6, width: bounds.width, height: 12))
+            setNeedsDisplay(NSRect(x: p.x - 6, y: 0, width: 12, height: bounds.height))
+            setNeedsDisplay(NSRect(x: p.x - 24, y: p.y - 24, width: 48, height: 48))
+        } else {
+            setNeedsDisplay(NSRect(x: p.x - 24, y: p.y - 24, width: 48, height: 48))
+        }
+        if !hoverHudRect.isEmpty {
+            setNeedsDisplay(hoverHudRect.insetBy(dx: -8, dy: -8))
+        }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if let old = hoverPoint {
-            setNeedsDisplay(NSRect(x: old.x - 18, y: old.y - 18, width: 36, height: 36))
+        let now = Date()
+        if now.timeIntervalSince(lastHoverWinRefresh) > 0.4 {
+            lastHoverWinRefresh = now
+            controller?.refreshWindowCandidates()
         }
+        if let old = hoverPoint { invalidateHover(at: old) }
         hoverPoint = p
-        setNeedsDisplay(NSRect(x: p.x - 18, y: p.y - 18, width: 36, height: 36))
+        invalidateHover(at: p)
+        // 预估新 HUD 区域并刷新,确保光滑不留残影
+        let est = NSRect(x: p.x - 360, y: p.y - 140, width: 720, height: 280).intersection(bounds)
+        setNeedsDisplay(est)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let old = hoverPoint { invalidateHover(at: old) }
+        hoverPoint = nil
+        hoverHudRect = .zero
     }
 
     /// 滚轮交给下层应用。批注层先忽略鼠标再把事件投回去,避免自己把滚动吃掉。
@@ -3931,6 +3987,8 @@ final class AnnotationView: NSView {
             if editionAllows("voice") { startVoice() }
         case UInt16(kVK_ANSI_G):
             if editionAllows("steps") { stepMode.toggle() }
+        case UInt16(kVK_ANSI_X):
+            toggleGuides()
         default: super.keyDown(with: event)
         }
     }
@@ -4235,14 +4293,11 @@ final class AnnotationView: NSView {
             if selectedIndex == i { drawSelection(i) }
         }
 
-        // 悬停十字光标提示
+        // 悬停全屏 XY 辅助线 + 实时坐标/进程/OCR HUD(落钉前精确瞄准)
         if let h = hoverPoint, draftFrom == nil {
-            NSColor.white.withAlphaComponent(0.5).setStroke()
-            let path = NSBezierPath()
-            path.setLineDash([2, 6], count: 2, phase: 0)
-            path.move(to: NSPoint(x: h.x - 14, y: h.y)); path.line(to: NSPoint(x: h.x + 14, y: h.y))
-            path.move(to: NSPoint(x: h.x, y: h.y - 14)); path.line(to: NSPoint(x: h.x, y: h.y + 14))
-            path.stroke()
+            drawHoverGuidesAndHUD(at: h)
+        } else {
+            hoverHudRect = .zero
         }
 
         if let t = flashText, Date() < flashUntil {
@@ -4306,17 +4361,17 @@ final class AnnotationView: NSView {
         }
         let sx = controller?.scale ?? 1
         let sy = controller?.scaleY ?? sx
-        let bubbleText = "⌗\(p.id)  \(p.x),\(p.y)"
-        let bf = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let bubbleText = "#\(pinNumber(p.id))  X:\(p.x)  Y:\(p.y)"
+        let bf = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         let bsize = (bubbleText as NSString).size(withAttributes: [.font: bf])
         var specs = [LayoutCallout(id: 0, ax: Double(p.x), ay: Double(p.y),
-                                   w: Double(bsize.width + 12) * sx, h: Double(bsize.height + 4) * sy)]
+                                   w: Double(bsize.width + 16) * sx, h: Double(bsize.height + 8) * sy)]
         if !lines.isEmpty {
-            let sf = NSFont.systemFont(ofSize: 12)
+            let sf = NSFont.systemFont(ofSize: 12.5, weight: .medium)
             let wid = lines.map { ($0 as NSString).size(withAttributes: [.font: sf]).width }.max() ?? 0
             specs.append(LayoutCallout(id: 1, ax: Double(p.x), ay: Double(p.y),
-                                       w: Double(wid + 16) * sx,
-                                       h: Double(18 * lines.count + 8) * sy))
+                                       w: Double(wid + 18) * sx,
+                                       h: Double(19 * lines.count + 10) * sy))
         }
         let boundsPx = LayoutRect(x: 0, y: 0, w: Double(bounds.width) * sx, h: Double(bounds.height) * sy)
         for box in layoutCallouts(specs, obstacles: labelObstacles, bounds: boundsPx) {
@@ -4446,29 +4501,162 @@ final class AnnotationView: NSView {
         }
     }
 
+    /// 悬停全屏 XY 辅助线(可开关) + 实时跟随光标的坐标/应用进程/OCR 提示卡
+    func drawHoverGuidesAndHUD(at h: NSPoint) {
+        let showGuides = controller?.guidesEnabled == true
+        let gap: CGFloat = 10
+        if showGuides {
+            // 双层描边(暗底托底 + 青色高亮虚线),纯白/纯黑页面都清晰可见
+            NSColor.black.withAlphaComponent(0.42).setStroke()
+            let halo = NSBezierPath()
+            halo.lineWidth = 2.4
+            halo.move(to: NSPoint(x: 0, y: h.y)); halo.line(to: NSPoint(x: max(0, h.x - gap), y: h.y))
+            halo.move(to: NSPoint(x: min(bounds.width, h.x + gap), y: h.y)); halo.line(to: NSPoint(x: bounds.width, y: h.y))
+            halo.move(to: NSPoint(x: h.x, y: 0)); halo.line(to: NSPoint(x: h.x, y: max(0, h.y - gap)))
+            halo.move(to: NSPoint(x: h.x, y: min(bounds.height, h.y + gap))); halo.line(to: NSPoint(x: h.x, y: bounds.height))
+            halo.stroke()
+
+            NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.92).setStroke()
+            let line = NSBezierPath()
+            line.lineWidth = 1.0
+            line.setLineDash([5, 4], count: 2, phase: 0)
+            line.move(to: NSPoint(x: 0, y: h.y)); line.line(to: NSPoint(x: max(0, h.x - gap), y: h.y))
+            line.move(to: NSPoint(x: min(bounds.width, h.x + gap), y: h.y)); line.line(to: NSPoint(x: bounds.width, y: h.y))
+            line.move(to: NSPoint(x: h.x, y: 0)); line.line(to: NSPoint(x: h.x, y: max(0, h.y - gap)))
+            line.move(to: NSPoint(x: h.x, y: min(bounds.height, h.y + gap))); line.line(to: NSPoint(x: h.x, y: bounds.height))
+            line.stroke()
+
+            // 中心准星小环(不遮挡落点像素)
+            NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.95).setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: h.x - 5, y: h.y - 5, width: 10, height: 10))
+            ring.lineWidth = 1.3
+            ring.stroke()
+        } else {
+            NSColor.black.withAlphaComponent(0.55).setStroke()
+            let h0 = NSBezierPath()
+            h0.lineWidth = 2.6
+            h0.move(to: NSPoint(x: h.x - 12, y: h.y)); h0.line(to: NSPoint(x: h.x + 12, y: h.y))
+            h0.move(to: NSPoint(x: h.x, y: h.y - 12)); h0.line(to: NSPoint(x: h.x, y: h.y + 12))
+            h0.stroke()
+            NSColor.white.withAlphaComponent(0.9).setStroke()
+            let p0 = NSBezierPath()
+            p0.lineWidth = 1.2
+            p0.move(to: NSPoint(x: h.x - 12, y: h.y)); p0.line(to: NSPoint(x: h.x + 12, y: h.y))
+            p0.move(to: NSPoint(x: h.x, y: h.y - 12)); p0.line(to: NSPoint(x: h.x, y: h.y + 12))
+            p0.stroke()
+        }
+
+        // 正在输入备注或悬停在底部工具栏上时不显示光标 HUD,避免遮挡按钮/输入框
+        if noteField != nil || h.y < 76 {
+            hoverHudRect = .zero
+            return
+        }
+
+        let (px, py) = ptToPx(h)
+        let win = controller?.windowAt(x: px, y: py, refresh: false)
+        var coordLine = "X:\(px)  Y:\(py)"
+        if let f = win?.frame, f[2] > 0, f[3] > 0 {
+            let sx = controller?.scale ?? 1
+            let sy = controller?.scaleY ?? sx
+            let nx = Int((((Double(px) - Double(f[0]) * sx) / (Double(f[2]) * sx)) * 100).rounded())
+            let ny = Int((((Double(py) - Double(f[1]) * sy) / (Double(f[3]) * sy)) * 100).rounded())
+            if nx >= 0, nx <= 100, ny >= 0, ny <= 100 {
+                coordLine += "  (\(nx)%, \(ny)%)"
+            }
+        }
+        var appLine = ""
+        if let win, !win.owner.isEmpty {
+            let pidStr = win.pid > 0 ? " [\(win.pid)]" : ""
+            let titleStr = win.title.isEmpty ? "" : " · " + String(win.title.prefix(24))
+            appLine = win.owner + pidStr + titleStr
+        } else if let name = controller?.appInfo.name, !name.isEmpty {
+            let pidStr = (controller?.appInfo.pid ?? 0) > 0 ? " [\(controller!.appInfo.pid)]" : ""
+            appLine = name + pidStr
+        }
+        let rawOcr = controller?.ocrNear(x: px, y: py, limit: 1) ?? ""
+        let ocrLine = rawOcr.isEmpty ? "" : ("OCR: " + (rawOcr.count > 30 ? String(rawOcr.prefix(30)) + "…" : rawOcr))
+
+        let coordFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+        let appFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let ocrFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        let coordAttr: [NSAttributedString.Key: Any] = [
+            .font: coordFont,
+            .foregroundColor: NSColor(calibratedRed: 0.49, green: 0.87, blue: 1.0, alpha: 1.0),
+        ]
+        let appAttr: [NSAttributedString.Key: Any] = [
+            .font: appFont,
+            .foregroundColor: NSColor.white,
+        ]
+        let ocrAttr: [NSAttributedString.Key: Any] = [
+            .font: ocrFont,
+            .foregroundColor: NSColor(calibratedRed: 0.53, green: 0.94, blue: 0.67, alpha: 1.0),
+        ]
+
+        var rows: [(String, [NSAttributedString.Key: Any])] = [(coordLine, coordAttr)]
+        if !appLine.isEmpty { rows.append((appLine, appAttr)) }
+        if !ocrLine.isEmpty { rows.append((ocrLine, ocrAttr)) }
+
+        let lineH: CGFloat = 18
+        let padX: CGFloat = 10
+        let padY: CGFloat = 7
+        let maxW = rows.map { ($0.0 as NSString).size(withAttributes: $0.1).width }.max() ?? 100
+        let boxW = ceil(maxW) + padX * 2
+        let boxH = lineH * CGFloat(rows.count) + padY * 2
+
+        var bx = h.x + 18
+        var by = h.y + 18
+        if bx + boxW > bounds.width - 10 { bx = h.x - boxW - 18 }
+        if by + boxH > bounds.height - 10 { by = h.y - boxH - 18 }
+        bx = min(max(8, bx), max(8, bounds.width - boxW - 8))
+        by = min(max(80, by), max(80, bounds.height - boxH - 8))
+
+        let rect = NSRect(x: bx, y: by, width: boxW, height: boxH)
+        hoverHudRect = rect
+
+        NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.94).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
+        NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.85).setStroke()
+        let border = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        border.lineWidth = 1.2
+        border.stroke()
+
+        for (i, (text, attr)) in rows.enumerated() {
+            let y = rect.maxY - padY - lineH * CGFloat(i + 1) + 2
+            (text as NSString).draw(at: NSPoint(x: rect.minX + padX, y: y), withAttributes: attr)
+        }
+    }
+
     func drawBubble(text: String, at origin: NSPoint) {
-        let f = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let attr: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: NSColor.white]
+        let f = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        let attr: [NSAttributedString.Key: Any] = [
+            .font: f,
+            .foregroundColor: NSColor(calibratedRed: 0.96, green: 0.98, blue: 1.0, alpha: 1.0),
+        ]
         let size = (text as NSString).size(withAttributes: attr)
-        let pad: CGFloat = 6
-        let rect = NSRect(x: origin.x, y: origin.y, width: size.width + pad * 2, height: size.height + 4)
-        NSColor.black.withAlphaComponent(0.82).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-        (text as NSString).draw(at: NSPoint(x: rect.minX + pad, y: rect.minY + 2), withAttributes: attr)
+        let padX: CGFloat = 8
+        let padY: CGFloat = 4
+        let rect = NSRect(x: origin.x, y: origin.y, width: size.width + padX * 2, height: size.height + padY * 2)
+        NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.95).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
+        NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.92).setStroke()
+        let b = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        b.lineWidth = 1.25
+        b.stroke()
+        (text as NSString).draw(at: NSPoint(x: rect.minX + padX, y: rect.minY + padY), withAttributes: attr)
     }
 
     func drawSign(lines: [String], at origin: NSPoint) {
-        let f = NSFont.systemFont(ofSize: 12)
+        let f = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         let attr: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: NSColor.white]
         let wid = lines.map { ($0 as NSString).size(withAttributes: attr).width }.max() ?? 0
-        let h: CGFloat = 18
-        let rect = NSRect(x: origin.x, y: origin.y, width: wid + 16, height: h * CGFloat(lines.count) + 8)
-        NSColor.black.withAlphaComponent(0.72).setFill()
+        let h: CGFloat = 19
+        let rect = NSRect(x: origin.x, y: origin.y, width: wid + 18, height: h * CGFloat(lines.count) + 10)
+        NSColor(calibratedRed: 0.05, green: 0.07, blue: 0.11, alpha: 0.93).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
-        NSColor.white.withAlphaComponent(0.25).setStroke()
-        let b = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8); b.lineWidth = 1; b.stroke()
+        NSColor.white.withAlphaComponent(0.36).setStroke()
+        let b = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8); b.lineWidth = 1.1; b.stroke()
         for (i, line) in lines.enumerated() {
-            (line as NSString).draw(at: NSPoint(x: rect.minX + 8, y: rect.maxY - 6 - h * CGFloat(i + 1)),
+            (line as NSString).draw(at: NSPoint(x: rect.minX + 9, y: rect.maxY - 6 - h * CGFloat(i + 1)),
                                     withAttributes: attr)
         }
     }
@@ -4712,15 +4900,21 @@ final class AnnotationView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
-        if window != nil, !toolBarAdded {
-            toolBarAdded = true
-            installToolBar()
-            needsDisplay = true
+        if let win = window {
+            let loc = win.convertPoint(fromScreen: NSEvent.mouseLocation)
+            let p = convert(loc, from: nil)
+            if bounds.contains(p) { hoverPoint = p }
+            if !toolBarAdded {
+                toolBarAdded = true
+                installToolBar()
+                needsDisplay = true
+            }
         }
     }
     var toolBarAdded = false
     var modeSelectBtn: NSButton?
     var shotToggleBtn: NSButton?
+    var guideToggleBtn: NSButton?
     var modeArrowBtn: NSButton?
     var modeBoxBtn: NSButton?
     var modeEllipseBtn: NSButton?
@@ -4771,6 +4965,7 @@ final class AnnotationView: NSView {
             modeArrowBtn?.toolTip = dingcodeText("pin")
         }
         refreshShotButton()
+        refreshGuideButton()
         undoBtn?.toolTip = dingcodeText("undo")
         clearBtn?.toolTip = dingcodeText("clear")
         cancelBtn?.toolTip = dingcodeText("discard")
@@ -4926,11 +5121,15 @@ final class AnnotationView: NSView {
             bar.addSubview(pinBtn); modeArrowBtn = pinBtn; x += btnW + gap
         }
 
-        // Divider -> Zone 3: On-demand screenshot toggle
+        // Divider -> Zone 3: On-demand screenshot toggle + XY guides toggle
         x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
         let shotBtn = symbolBtn("camera", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: 36, height: btnH))
         shotBtn.action = #selector(toggleSessionScreenshot)
         bar.addSubview(shotBtn); shotToggleBtn = shotBtn; x += 40
+
+        let gBtn = symbolBtn("scope", size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: 34, height: btnH))
+        gBtn.action = #selector(toggleGuides)
+        bar.addSubview(gBtn); guideToggleBtn = gBtn; x += 38
 
         // Divider -> Zone 4: Actions (Undo / Clear / Discard / Green Done+Copy / Direct AI CLI Run)
         x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
@@ -4982,6 +5181,22 @@ final class AnnotationView: NSView {
         guard let c = controller else { return }
         c.captureThisSession.toggle()
         refreshShotButton()
+    }
+
+    @objc func toggleGuides() {
+        guard let c = controller else { return }
+        c.setGuidesEnabled(!c.guidesEnabled)
+        refreshGuideButton()
+        needsDisplay = true
+    }
+
+    func refreshGuideButton() {
+        let on = controller?.guidesEnabled == true
+        guideToggleBtn?.contentTintColor = on ? .black : NSColor.white.withAlphaComponent(0.75)
+        guideToggleBtn?.layer?.backgroundColor = (on
+            ? NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+            : NSColor.white.withAlphaComponent(0.08)).cgColor
+        guideToggleBtn?.toolTip = dingcodeText(on ? "guides.on" : "guides.off")
     }
 
     func refreshShotButton() {
@@ -5087,7 +5302,7 @@ final class AnnotationView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for a in trackingAreas { removeTrackingArea(a) }
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways],
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
 }

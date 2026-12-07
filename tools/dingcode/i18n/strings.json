@@ -33,6 +33,8 @@
   "width.thick": {"zh": "粗线 (6px)", "en": "Thick stroke (6px)", "vi": "Nét đậm (6px)"},
   "shot.off": {"zh": "本次不截图（点击开启附带截图）", "en": "Screenshot OFF (click to include screenshot)", "vi": "Tắt ảnh chụp (nhấp để đính kèm ảnh)"},
   "shot.on": {"zh": "本次附带截图（点击关闭）", "en": "Screenshot ON (click to turn off)", "vi": "Bật ảnh chụp (nhấp để tắt)"},
+  "guides.on": {"zh": "XY 全屏辅助线：开（按 X 切换）", "en": "XY Fullscreen Guides: ON (X)", "vi": "Đường gióng XY toàn màn hình: Bật (X)"},
+  "guides.off": {"zh": "XY 全屏辅助线：关（按 X 切换）", "en": "XY Fullscreen Guides: OFF (X)", "vi": "Đường gióng XY toàn màn hình: Tắt (X)"},
   "copied.toast": {"zh": "已复制到剪贴板", "en": "Copied to clipboard", "vi": "Đã sao chép vào bộ nhớ tạm"},
   "hint.select": {"zh": "选择：点已有标记拖动移动，Delete 删除，双击文字编辑", "en": "Select: click mark to move/resize, Delete to remove, double-click text to edit", "vi": "Chọn: nhấp để di chuyển/đổi cỡ, Delete để xóa, nhấp đúp chữ để sửa"},
   "hint.select.community": {"zh": "选择：点已有钉子拖动移动，Delete 删除", "en": "Select: click pin to move, Delete to remove", "vi": "Chọn: nhấp ghim để di chuyển, Delete để xóa"},
