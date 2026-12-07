@@ -1081,35 +1081,63 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     func rebuildStatusBarMenu() {
         guard let item = statusItem else { return }
         let menu = NSMenu()
-        menu.addItem(withTitle: "DingCode \(dingcodeText("menu.start"))  ⌥⌘A", action: #selector(toggle), keyEquivalent: "")
-        menu.addItem(withTitle: "\(dingcodeText("menu.pass"))  ⌥⌘P", action: #selector(togglePass), keyEquivalent: "")
+        let startItem = NSMenuItem(title: "DingCode \(dingcodeText("menu.start"))  ⌥⌘A", action: #selector(toggle), keyEquivalent: "")
+        startItem.target = self
+        startItem.toolTip = "开启或完成屏幕批注（⌥⌘A）。在任意窗口落钉、写备注后点 ✅ 自动复制结构化提示词给 AI。"
+        menu.addItem(startItem)
+
+        let passItem = NSMenuItem(title: "\(dingcodeText("menu.pass"))  ⌥⌘P", action: #selector(togglePass), keyEquivalent: "")
+        passItem.target = self
+        passItem.toolTip = "穿透模式（⌥⌘P）：批注层不拦截鼠标，方便直接操作或滚动下层应用。"
+        menu.addItem(passItem)
         let shotDefault = screenshotDefaultEnabled()
         let shotItem = NSMenuItem(title: dingcodeText(shotDefault ? "menu.shot.on" : "menu.shot.off"),
                                   action: #selector(toggleDefaultScreenshot), keyEquivalent: "")
         shotItem.target = self
+        shotItem.toolTip = "控制每次完成批注时是否附带保存整屏 PNG 截图（关闭时仅输出结构化 JSON + OCR，更快更省空间）。"
         menu.addItem(shotItem)
         if editionAllows("scope") {
-            menu.addItem(withTitle: dingcodeText("menu.scope"), action: #selector(checkScope), keyEquivalent: "")
+            let scopeItem = NSMenuItem(title: dingcodeText("menu.scope"), action: #selector(checkScope), keyEquivalent: "")
+            scopeItem.target = self
+            scopeItem.toolTip = "对比上次批注基线，检查 AI 改动是否越界修改了无关文件。"
+            menu.addItem(scopeItem)
         }
         if editionAllows("verify") {
-            menu.addItem(withTitle: dingcodeText("menu.verify"), action: #selector(recaptureLast), keyEquivalent: "")
+            let verifyItem = NSMenuItem(title: dingcodeText("menu.verify"), action: #selector(recaptureLast), keyEquivalent: "")
+            verifyItem.target = self
+            verifyItem.toolTip = "对上一批钉子位置重新抓屏复核，确认问题是否已修复。"
+            menu.addItem(verifyItem)
         }
         if editionAllows("export") {
-            menu.addItem(withTitle: dingcodeText("menu.export"), action: #selector(exportIssue), keyEquivalent: "")
+            let exportItem = NSMenuItem(title: dingcodeText("menu.export"), action: #selector(exportIssue), keyEquivalent: "")
+            exportItem.target = self
+            exportItem.toolTip = "把最近一次批注整理成 Markdown 格式，可直接粘贴创建 GitHub Issue。"
+            menu.addItem(exportItem)
         }
         if editionAllows("autofix") {
             let cfg = loadAutoConfig()
             let autoItem = NSMenuItem(title: dingcodeText(cfg.auto ? "menu.auto.on" : "menu.auto.off"), action: #selector(toggleAutoMode), keyEquivalent: "")
+            autoItem.target = self
+            autoItem.toolTip = "开启后，按 ✅ 完成批注会自动调用下方选中的 CLI 引擎在绑定项目目录执行修复；关闭时仅复制提示词到剪贴板。"
             menu.addItem(autoItem)
             autoMenuItem = autoItem
-            let engineItem = NSMenuItem(title: engineMenuTitle(cfg.engine), action: #selector(toggleEngine), keyEquivalent: "")
+
+            let engineItem = NSMenuItem(title: engineMenuTitle(cfg.engine), action: nil, keyEquivalent: "")
+            engineItem.submenu = buildEngineSubmenu(current: cfg.engine)
+            engineItem.toolTip = "选择自动修复调用的 AI CLI 引擎（内置 Claude Code / Codex / Pi Agent / Kimi / Cursor / Gemini，支持新增自定义 CLI 命令）。"
             menu.addItem(engineItem)
             engineMenuItem = engineItem
+
             let runItem = NSMenuItem(title: dingcodeText("menu.autofix.idle"), action: nil, keyEquivalent: "")
             runItem.isEnabled = false
+            runItem.toolTip = "显示当前自动修复 CLI 任务的实时执行状态（空闲 / 运行中 / 已完成）。"
             menu.addItem(runItem)
             runMenuItem = runItem
-            menu.addItem(withTitle: dingcodeText("menu.revert"), action: #selector(autofixRevertRound), keyEquivalent: "")
+
+            let revertItem = NSMenuItem(title: dingcodeText("menu.revert"), action: #selector(autofixRevertRound), keyEquivalent: "")
+            revertItem.target = self
+            revertItem.toolTip = "把最近一轮自动修复改动回退到修复前快照。"
+            menu.addItem(revertItem)
         } else {
             autoMenuItem = nil
             engineMenuItem = nil
@@ -1117,10 +1145,13 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
         let axItem = NSMenuItem(title: dingcodeText(AXIsProcessTrusted() ? "menu.ax.ok" : "menu.ax.need"),
                                 action: #selector(askAX), keyEquivalent: "")
+        axItem.target = self
+        axItem.toolTip = "macOS 辅助功能（Accessibility）权限：授权后可读取原生 App 控件语义树并让钉子精准锚定目标按钮/输入框，滚动或缩放窗口时自动跟随（不授权仍可正常使用 OCR 与坐标批注）。"
         menu.addItem(axItem)
         let screenItem = NSMenuItem(title: dingcodeText(CGPreflightScreenCaptureAccess() ? "menu.screen.ok" : "menu.screen.need"),
                                     action: #selector(askScreenRecording), keyEquivalent: "")
         screenItem.target = self
+        screenItem.toolTip = "macOS 屏幕录制权限：用于实时画面本地 OCR 文字识别、读取精确窗口标题以及可选附带截图（纯本机处理，不上传）。"
         menu.addItem(screenItem)
 
         let langMenu = NSMenu()
@@ -1137,6 +1168,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
         let langRoot = NSMenuItem(title: dingcodeText("menu.lang"), action: nil, keyEquivalent: "")
         langRoot.submenu = langMenu
+        langRoot.toolTip = "切换 DingCode 菜单与工具栏界面语言（跟随系统 / 中文 / English / Tiếng Việt）。"
         menu.addItem(langRoot)
 
         menu.addItem(.separator())
@@ -1144,8 +1176,12 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let st = NSMenuItem(title: dingcodeText(ok ? "menu.screen.ok" : "menu.screen.need"),
                             action: nil, keyEquivalent: "")
         st.isEnabled = false
+        st.toolTip = "当前屏幕录制权限状态概览。"
         menu.addItem(st)
-        menu.addItem(withTitle: dingcodeText("menu.quit"), action: #selector(quit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: dingcodeText("menu.quit"), action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        quitItem.toolTip = "退出 DingCode 菜单栏常驻进程。"
+        menu.addItem(quitItem)
         menu.autoenablesItems = false
         item.menu = menu
     }
@@ -1268,6 +1304,9 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     @objc func togglePass() {
         passSticky.toggle()
         overlay?.ignoresMouseEvents = passSticky
+        if passSticky {
+            overlay?.annoView.screenMovedDuringLive = true
+        }
     }
     @objc func askAX() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -1692,8 +1731,9 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         view.endNoteEditing()
         trackTimer?.invalidate(); trackTimer = nil
         overlay?.ignoresMouseEvents = false
+        overlay?.orderOut(nil)
         if live && shotCG == nil && captureThisSession {
-            BridgeServer.shared.drain(seconds: 0.4)
+            BridgeServer.shared.drain(seconds: 0.25)
             let displayID = (NSScreen.screens.first { $0.frame == targetFrame }
                 ?? NSScreen.main)?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
             let pxScale = CGFloat(scale == 0 ? 2 : scale)
@@ -1705,9 +1745,11 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             return
         }
         if !captureThisSession && shotCG == nil {
-            BridgeServer.shared.drain(seconds: 0.4)
-            // 实时模式中途可能滚动过页面:若已有屏幕录制权限,导出前用最新一帧内存图刷一次 OCR(不写 PNG)
-            if live && !screenPermMissing && !view.items.isEmpty {
+            BridgeServer.shared.drain(seconds: 0.2)
+            // 仅在会话中途发生过滚动/穿透，或起手 OCR 尚未拿到文本时才重新抓帧刷新 OCR；
+            // 否则直接复用 begin() 已完成的 Vision OCR，消除按 ✅ 的 ~1s 卡顿。
+            let needFreshOCR = view.screenMovedDuringLive || (ocrDone && ocrItems.isEmpty)
+            if live && !screenPermMissing && !view.items.isEmpty && needFreshOCR {
                 let displayID = (NSScreen.screens.first { $0.frame == targetFrame }
                     ?? NSScreen.main)?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
                 let pxScale = CGFloat(scale == 0 ? 2 : scale)
@@ -1759,9 +1801,9 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
     func writeSession(copy copyToPasteboard: Bool, forceAutofix: Bool = false, done: (() -> Void)? = nil) {
         guard let view = overlay?.annoView else { done?(); return }
-        let deadline = Date().addingTimeInterval(ocrDone ? 0 : 1.8)
-        while !ocrDone && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let deadline = Date().addingTimeInterval((ocrDone || !ocrItems.isEmpty) ? 0 : 1.5)
+        while !ocrDone && ocrItems.isEmpty && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         }
         if redactEnabled() { redactSession(view) }
         let json = buildJSON(items: view.items)
@@ -2677,12 +2719,71 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         return out
     }
 
-    func engineMenuTitle(_ engine: String) -> String {
-        switch engine {
-        case "codex": return "引擎:Codex"
-        case "claude": return "引擎:Claude Code"
-        default: return "引擎:" + engine
+    static let builtinEngineCatalog: [(id: String, label: String, hint: String)] = [
+        ("claude", "Claude Code", "claude -p {prompt}"),
+        ("codex", "Codex", "codex exec {prompt}"),
+        ("pi", "Pi Agent", "pi -p {prompt}"),
+        ("kimi", "Kimi CLI", "kimi -p {prompt}"),
+        ("cursor", "Cursor CLI", "agent -p {prompt}"),
+        ("gemini", "Gemini CLI", "gemini -p {prompt}"),
+    ]
+
+    func customEngineMap() -> [String: (command: String, args: [String])] {
+        let obj = readJSONFile((dotConfigDir() as NSString).appendingPathComponent("config.json"))
+        guard let raw = obj["engines"] as? [String: Any] else { return [:] }
+        var out: [String: (command: String, args: [String])] = [:]
+        for (name, val) in raw {
+            guard let spec = val as? [String: Any],
+                  let cmd = spec["command"] as? String, !cmd.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            let args = (spec["args"] as? [Any])?.compactMap { $0 as? String } ?? ["{prompt}"]
+            out[name] = (cmd, args)
         }
+        return out
+    }
+
+    func engineDisplayName(_ engine: String) -> String {
+        if let hit = Self.builtinEngineCatalog.first(where: { $0.id == engine }) {
+            return hit.label
+        }
+        return engine
+    }
+
+    func engineMenuTitle(_ engine: String) -> String {
+        return "引擎：\(engineDisplayName(engine))"
+    }
+
+    func buildEngineSubmenu(current: String) -> NSMenu {
+        let sub = NSMenu()
+        let builtinIds = Set(Self.builtinEngineCatalog.map { $0.id })
+        for entry in Self.builtinEngineCatalog {
+            let item = NSMenuItem(title: entry.label, action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.id
+            item.state = (entry.id == current) ? .on : .off
+            item.toolTip = "内置 CLI 引擎（默认命令：\(entry.hint)）"
+            sub.addItem(item)
+        }
+        let customs = customEngineMap()
+        let extraKeys = customs.keys.filter { !builtinIds.contains($0) }.sorted()
+        if !extraKeys.isEmpty {
+            sub.addItem(.separator())
+            for name in extraKeys {
+                guard let spec = customs[name] else { continue }
+                let item = NSMenuItem(title: "\(name)  (\(spec.command))", action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = name
+                item.state = (name == current) ? .on : .off
+                let fullCmd = ([spec.command] + spec.args).joined(separator: " ")
+                item.toolTip = "自定义 CLI 命令：\(fullCmd)"
+                sub.addItem(item)
+            }
+        }
+        sub.addItem(.separator())
+        let addItem = NSMenuItem(title: "自定义 / 新增 CLI 命令…", action: #selector(addCustomEngine), keyEquivalent: "")
+        addItem.target = self
+        addItem.toolTip = "添加任意本地 CLI Agent 命令模板（支持 {prompt} 占位符，保存到 ~/.dingcode/config.json）。"
+        sub.addItem(addItem)
+        return sub
     }
 
     func loadAutoConfig() -> (engine: String, auto: Bool) {
@@ -2710,6 +2811,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let cfg = loadAutoConfig()
         autoMenuItem?.title = dingcodeText(cfg.auto ? "menu.auto.on" : "menu.auto.off")
         engineMenuItem?.title = engineMenuTitle(cfg.engine)
+        engineMenuItem?.submenu = buildEngineSubmenu(current: cfg.engine)
     }
 
     @objc func toggleAutoMode() {
@@ -2719,11 +2821,99 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         refreshAutoMenu()
     }
 
-    @objc func toggleEngine() {
-        guard editionAllows("autofix") else { return }
-        // 菜单只在两个默认引擎间切换；其它引擎（pi/cursor/gemini/kimi/自定义）在设置页选择
+    @objc func pickEngineMenuItem(_ sender: NSMenuItem) {
+        guard editionAllows("autofix"),
+              let engineId = sender.representedObject as? String, !engineId.isEmpty else { return }
         let cfg = loadAutoConfig()
-        saveAutoConfig(engine: cfg.engine == "claude" ? "codex" : "claude", auto: cfg.auto)
+        saveAutoConfig(engine: engineId, auto: cfg.auto)
+        refreshAutoMenu()
+    }
+
+    static func splitShellArgs(_ raw: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        var quote: Character? = nil
+        var escaped = false
+        for ch in raw {
+            if escaped {
+                cur.append(ch); escaped = false; continue
+            }
+            if ch == "\\" && quote != "'" {
+                escaped = true; continue
+            }
+            if let q = quote {
+                if ch == q { quote = nil } else { cur.append(ch) }
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch; continue
+            }
+            if ch.isWhitespace {
+                if !cur.isEmpty { out.append(cur); cur = "" }
+                continue
+            }
+            cur.append(ch)
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
+    }
+
+    @objc func addCustomEngine() {
+        guard editionAllows("autofix") else { return }
+        let alert = NSAlert()
+        alert.messageText = "自定义 / 新增 CLI 引擎命令"
+        alert.informativeText = "可填写任意本地 AI CLI 命令（如 pi、kimi、aider 或自定义脚本）。\n用 {prompt} 代表 DingCode 批注提示词；不写 {prompt} 时会自动追加到参数末尾。"
+        alert.addButton(withTitle: "保存并启用")
+        alert.addButton(withTitle: "取消")
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 108))
+        let nameLbl = NSTextField(labelWithString: "引擎名称（小写英文/数字/-/_，如 pi-pro、kimi-local）：")
+        nameLbl.frame = NSRect(x: 0, y: 86, width: 420, height: 18)
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 58, width: 420, height: 24))
+        nameField.placeholderString = "例如：my-agent"
+        let cmdLbl = NSTextField(labelWithString: "完整 CLI 命令模板：")
+        cmdLbl.frame = NSRect(x: 0, y: 32, width: 420, height: 18)
+        let cmdField = NSTextField(frame: NSRect(x: 0, y: 4, width: 420, height: 24))
+        cmdField.placeholderString = "例如：pi -p {prompt} 或 kimi --yes -p {prompt}"
+        box.addSubview(nameLbl)
+        box.addSubview(nameField)
+        box.addSubview(cmdLbl)
+        box.addSubview(cmdField)
+        alert.accessoryView = box
+        alert.window.initialFirstResponder = nameField
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let rawName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawCmd = cmdField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validName = rawName.range(of: "^[a-z0-9][a-z0-9_-]*$", options: .regularExpression) != nil
+        let tokens = Self.splitShellArgs(rawCmd)
+        guard validName, let bin = tokens.first, !bin.isEmpty else {
+            let err = NSAlert()
+            err.messageText = "格式不正确"
+            err.informativeText = "引擎名称需为小写英文/数字（可含 - 或 _），且 CLI 命令不能为空。"
+            err.runModal()
+            return
+        }
+        var args = Array(tokens.dropFirst())
+        if !args.contains(where: { $0.contains("{prompt}") }) {
+            args.append("{prompt}")
+        }
+
+        let path = (dotConfigDir() as NSString).appendingPathComponent("config.json")
+        var obj: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: path) {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            obj = existing
+        }
+        var engines = obj["engines"] as? [String: Any] ?? [:]
+        engines[rawName] = ["command": bin, "args": args]
+        obj["engines"] = engines
+        obj["engine"] = rawName
+        if obj["auto"] == nil { obj["auto"] = false }
+        writeJSONFile(path, obj)
         refreshAutoMenu()
     }
 
@@ -2799,7 +2989,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     func handoffPythonCommand() -> (String, [String])? {
         let exe = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
         let dir = (exe as NSString).deletingLastPathComponent
-        for raw in ["../handoff.py", "../../../../handoff.py"] {
+        for raw in ["../Resources/cli/handoff.py", "../handoff.py", "../../../../handoff.py"] {
             let path = ((dir as NSString).appendingPathComponent(raw) as NSString).standardizingPath
             if FileManager.default.fileExists(atPath: path) {
                 return ("/usr/bin/python3", [path])
@@ -3750,12 +3940,14 @@ final class AnnotationView: NSView {
 
     /// 滚轮交给下层应用。批注层先忽略鼠标再把事件投回去,避免自己把滚动吃掉。
     var forwardingScroll = false
+    var screenMovedDuringLive = false
     override func scrollWheel(with event: NSEvent) {
         if forwardingScroll { return }
         guard controller?.live == true, let cg = event.cgEvent?.copy() else {
             super.scrollWheel(with: event); return
         }
         forwardingScroll = true
+        screenMovedDuringLive = true
         window?.ignoresMouseEvents = true
         cg.post(tap: .cghidEventTap)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
