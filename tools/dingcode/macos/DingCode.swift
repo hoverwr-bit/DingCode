@@ -2895,6 +2895,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":").map(String.init)
         dirs += [
+            "\(home)/bin",
             "\(home)/.local/bin",
             "/opt/homebrew/bin",
             "\(home)/.npm-global/bin",
