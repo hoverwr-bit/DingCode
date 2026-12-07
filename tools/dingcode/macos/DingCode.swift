@@ -1140,8 +1140,13 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             let revertItem = NSMenuItem(title: dingcodeText("menu.revert"), action: #selector(autofixRevertRound), keyEquivalent: "")
             revertItem.target = self
-            revertItem.toolTip = "把最近一轮自动修复改动回退到修复前快照。"
+            revertItem.toolTip = "把最近一轮自动修复或手动快照改动回退到修改前状态。"
             menu.addItem(revertItem)
+
+            let bindItem = NSMenuItem(title: "绑定当前应用到项目文件夹…", action: #selector(bindCurrentAppFolder), keyEquivalent: "")
+            bindItem.target = self
+            bindItem.toolTip = "用系统 Finder 选择本地代码目录绑定到当前前台应用；之后无论手动还是自动批注都会自动拍快照并支持一键退档。"
+            menu.addItem(bindItem)
         } else {
             autoMenuItem = nil
             engineMenuItem = nil
@@ -2875,14 +2880,52 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return out
     }
 
-    static let builtinEngineCatalog: [(id: String, label: String, hint: String)] = [
-        ("claude", "Claude Code", "claude -p {prompt}"),
-        ("codex", "Codex", "codex exec {prompt}"),
-        ("pi", "Pi Agent", "pi -p {prompt}"),
-        ("kimi", "Kimi CLI", "kimi -p {prompt}"),
-        ("cursor", "Cursor CLI", "agent -p {prompt}"),
-        ("gemini", "Gemini CLI", "gemini -p {prompt}"),
+    static let builtinEngineCatalog: [(id: String, label: String, bins: [String], hint: String)] = [
+        ("claude", "Claude Code", ["claude"], "claude -p {prompt}"),
+        ("codex", "Codex", ["codex"], "codex exec {prompt}"),
+        ("pi", "Pi Agent", ["pi"], "pi -p {prompt}"),
+        ("kimi", "Kimi CLI", ["kimi"], "kimi -p {prompt}"),
+        ("cursor", "Cursor CLI", ["agent", "cursor-agent"], "agent -p {prompt}"),
+        ("gemini", "Gemini CLI", ["gemini"], "gemini -p {prompt}"),
     ]
+
+    func detectExecutablePath(candidates: [String]) -> String? {
+        let fm = FileManager.default
+        let home = NSHomeDirectory()
+        var dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+        dirs += [
+            "\(home)/.local/bin",
+            "/opt/homebrew/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/.claude/local",
+            "/usr/local/bin",
+            "/usr/bin",
+        ]
+        // 兼容 pi-node / nvm 管理的 Node 全局 CLI 目录
+        for base in ["\(home)/.local/share/pi-node", "\(home)/.nvm/versions/node"] {
+            if let subs = try? fm.contentsOfDirectory(atPath: base) {
+                for sub in subs.sorted().reversed() {
+                    dirs.append("\(base)/\(sub)/bin")
+                }
+            }
+        }
+        var seen = Set<String>()
+        for raw in candidates {
+            let cmd = (raw as NSString).expandingTildeInPath
+            if cmd.hasPrefix("/") {
+                if fm.isExecutableFile(atPath: cmd) { return cmd }
+                continue
+            }
+            for d in dirs where !d.isEmpty {
+                let key = "\(d)/\(cmd)"
+                if seen.contains(key) { continue }
+                seen.insert(key)
+                if fm.isExecutableFile(atPath: key) { return key }
+            }
+        }
+        return nil
+    }
 
     func customEngineMap() -> [String: (command: String, args: [String])] {
         let obj = readJSONFile((dotConfigDir() as NSString).appendingPathComponent("config.json"))
@@ -2912,11 +2955,17 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sub = NSMenu()
         let builtinIds = Set(Self.builtinEngineCatalog.map { $0.id })
         for entry in Self.builtinEngineCatalog {
-            let item = NSMenuItem(title: entry.label, action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
+            let found = detectExecutablePath(candidates: entry.bins)
+            let suffix = (found != nil) ? "  ✓" : "  （未安装）"
+            let item = NSMenuItem(title: entry.label + suffix, action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = entry.id
             item.state = (entry.id == current) ? .on : .off
-            item.toolTip = "内置 CLI 引擎（默认命令：\(entry.hint)）"
+            if let found {
+                item.toolTip = "已检测到本机命令：\(found)\n默认模板：\(entry.hint)"
+            } else {
+                item.toolTip = "本机未在常见路径检测到 \(entry.bins.joined(separator: " / "))；安装后即可直接调用。\n默认模板：\(entry.hint)"
+            }
             sub.addItem(item)
         }
         let customs = customEngineMap()
@@ -2925,12 +2974,14 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(.separator())
             for name in extraKeys {
                 guard let spec = customs[name] else { continue }
-                let item = NSMenuItem(title: "\(name)  (\(spec.command))", action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
+                let found = detectExecutablePath(candidates: [spec.command])
+                let suffix = (found != nil) ? "  ✓" : "  （未检测到）"
+                let item = NSMenuItem(title: "\(name)  (\(spec.command))\(suffix)", action: #selector(pickEngineMenuItem(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = name
                 item.state = (name == current) ? .on : .off
                 let fullCmd = ([spec.command] + spec.args).joined(separator: " ")
-                item.toolTip = "自定义 CLI 命令：\(fullCmd)"
+                item.toolTip = (found != nil ? "已检测：\(found!)\n" : "未在常见路径检测到命令\n") + "自定义命令：\(fullCmd)"
                 sub.addItem(item)
             }
         }
@@ -2940,6 +2991,18 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem.toolTip = "添加任意本地 CLI Agent 命令模板（支持 {prompt} 占位符，保存到 ~/.dingcode/config.json）。"
         sub.addItem(addItem)
         return sub
+    }
+
+    @objc func bindCurrentAppFolder() {
+        let target = (lastApp?.localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            showCompletionToast("请先切到需要绑定的应用窗口再试")
+            return
+        }
+        guard let picked = askProjectFolder(for: target) else { return }
+        saveBinding(target, picked)
+        let shortDir = (picked as NSString).lastPathComponent
+        showCompletionToast("✓ 已绑定「\(target)」→ \(shortDir)，落钉自动拍快照")
     }
 
     func loadAutoConfig() -> (engine: String, auto: Bool) {
