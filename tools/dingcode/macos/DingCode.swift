@@ -1823,10 +1823,12 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         overlay = nil
         shotCG = nil
         reportToTeam(json: json, jsonData: data, noteFile: url, shotFile: shotCopy)
+        let pins = json["pins"] as? [[String: Any]] ?? []
         if auto {
-            let pins = json["pins"] as? [[String: Any]] ?? []
             if pins.isEmpty { copyPrompt(data) }
             else { startAutoFixAfterSend(json: json, noteFile: url, data: data) }
+        } else if copyToPasteboard && editionAllows("autofix") && !pins.isEmpty {
+            recordManualSession(note: url)
         }
         done?()
     }
@@ -2789,7 +2791,12 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     func loadAutoConfig() -> (engine: String, auto: Bool) {
         let obj = readJSONFile((dotConfigDir() as NSString).appendingPathComponent("config.json"))
         let engine = obj["engine"] as? String ?? ""
-        let auto = obj["auto"] as? Bool ?? true
+        let auto: Bool
+        if let dispatch = obj["dispatch"] as? String, dispatch == "auto" || dispatch == "manual" {
+            auto = (dispatch == "auto")
+        } else {
+            auto = obj["auto"] as? Bool ?? true
+        }
         return (engine.isEmpty ? "claude" : engine, auto)
     }
 
@@ -2804,6 +2811,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
         obj["engine"] = engine
         obj["auto"] = auto
+        obj["dispatch"] = auto ? "auto" : "manual"
         writeJSONFile(path, obj)
     }
 
@@ -3179,6 +3187,22 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             saveBinding(target, picked)
         }
         launchAutofix(note: noteFile, round: 1, feedback: "", pin: "")
+    }
+
+    /// 手动复制模式下静默后台落盘会话与改动前快照，不弹窗不卡 UI；
+    /// 让「会话与退档」和菜单栏「撤回最近一轮」同样覆盖手动修改。
+    func recordManualSession(note: URL) {
+        guard editionAllows("autofix"), let cmd = handoffCommand() else { return }
+        autofixNoteURL = note
+        autofixRound = 1
+        autofixSession = note.deletingPathExtension().lastPathComponent
+        let args = cmd.1 + ["autofix", note.path, "--round", "1"]
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: cmd.0)
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
     }
 
     func launchAutofix(note: URL, round: Int, feedback: String, pin: String) {
