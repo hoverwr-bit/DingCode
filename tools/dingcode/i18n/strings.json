@@ -57,7 +57,7 @@
   "menu.ax.ok": {"zh": "辅助功能：已允许（控件跟随）", "en": "Accessibility: Granted", "vi": "Trợ năng: Đã cấp phép"},
   "menu.ax.need": {"zh": "辅助功能：未允许（点击授权）", "en": "Accessibility: Not Granted (Click)", "vi": "Trợ năng: Chưa cấp phép (Nhấp)"},
   "menu.screen.ok": {"zh": "屏幕录制权限：正常", "en": "Screen Recording: Granted", "vi": "Ghi màn hình: Đã cấp phép"},
-  "menu.screen.need": {"zh": "屏幕录制权限：未授权（按需截图需开启）", "en": "Screen Recording: Needed for Screenshots", "vi": "Ghi màn hình: Cần bật khi chụp ảnh"},
+  "menu.screen.need": {"zh": "屏幕录制权限：未授权（OCR 与窗口标题需开启）", "en": "Screen Recording: Needed for OCR & Titles", "vi": "Ghi màn hình: Cần bật cho OCR & tiêu đề"},
   "menu.edition": {"zh": "版本", "en": "Edition", "vi": "Phiên bản"},
   "menu.license": {"zh": "许可证…", "en": "License…", "vi": "Giấy phép…"},
   "menu.buy_pro": {"zh": "升级到 Pro（买断）…", "en": "Upgrade to Pro (Lifetime)…", "vi": "Nâng cấp lên Pro (Trọn đời)…"},

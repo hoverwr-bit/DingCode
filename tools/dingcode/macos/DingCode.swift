@@ -127,6 +127,16 @@ struct WindowInfo {
     var framePx: [Int]?   // 全局顶左原点点数 [x, y, w, h]
 }
 
+struct WindowCandidate {
+    var owner: String
+    var title: String
+    var frame: [Int]      // 本屏局部, 点 [x, y, w, h]
+    var pid: Int
+    var bundleId: String?
+    var path: String?
+    var windowId: Int
+}
+
 struct ScrollSample {
     var v = 0.0, vMin = 0.0, vMax = 0.0, hasV = false
     var h = 0.0, hMin = 0.0, hMax = 0.0, hasH = false
@@ -141,6 +151,10 @@ struct PinRecord {
     var windowOwner: String?   // 钉子真正落在的窗口(按坐标定位,可能≠前台主窗)
     var windowTitle: String?
     var windowFrame: [Int]?    // 钉所在窗口 frame(本屏局部,点)——归一化坐标的基准
+    var windowPid: Int? = nil
+    var windowBundleId: String? = nil
+    var windowPath: String? = nil
+    var windowId: Int? = nil
     var pageInfo: [String: Any]?  // 页内桥结果(anno-bridge;桌面钉落在网页时=页面坐标+元素描述,与 anno-v7 同语义)
     var anchorKind: String = "viewport"   // ax | web | scroll | viewport
     var anchorDX: Double = 0              // 元素左上角到钉点的偏移(全局点,顶左)
@@ -950,6 +964,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     var ocrItems: [OcrTextItem] = []
     var ocrDone = false
     var shotReady = false
+    var sessionGen = 0
+    var screenPermMissing = false
     var screenW = 0, screenH = 0, imgW = 0, imgH = 0   // 点数 与 截图像素
     var scale: Double = 1
     var scaleY: Double = 1          // 截图像素/点,高单独算;宽高比不一致时不能借用 scale
@@ -958,7 +974,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
     var passSticky = false
     var trackTimer: Timer?
     var targetFrame = NSRect.zero          // 本轮批注目标屏(光标所在屏)
-    var windowCandidates: [(owner: String, title: String, frame: [Int])] = []
+    var windowCandidates: [WindowCandidate] = []
     var cgOriginX = 0, cgOriginY = 0       // 目标屏在 CG 顶左全局系的原点(JS window.screenX 同系;resolve 用)
 
     var hotKeyRef: EventHotKeyRef?
@@ -1101,6 +1117,10 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let axItem = NSMenuItem(title: dingcodeText(AXIsProcessTrusted() ? "menu.ax.ok" : "menu.ax.need"),
                                 action: #selector(askAX), keyEquivalent: "")
         menu.addItem(axItem)
+        let screenItem = NSMenuItem(title: dingcodeText(CGPreflightScreenCaptureAccess() ? "menu.screen.ok" : "menu.screen.need"),
+                                    action: #selector(askScreenRecording), keyEquivalent: "")
+        screenItem.target = self
+        menu.addItem(screenItem)
 
         let langMenu = NSMenu()
         let curLangPref = dingcodeLangPreference()
@@ -1226,6 +1246,18 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let opts = [key: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.rebuildStatusBarMenu()
+        }
+    }
+    @objc func askScreenRecording() {
+        _ = CGRequestScreenCaptureAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.rebuildStatusBarMenu()
+        }
     }
     @objc func quit() { NSApp.terminate(nil) }
 
@@ -1282,9 +1314,13 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
         // 3) 目标屏 = 光标所在屏(多屏语义:批注你正看着的那块屏)
         sessionStart = Date()
+        sessionGen += 1
+        let gen = sessionGen
         shotURL = nil; shotCG = nil
         captureThisSession = screenshotDefaultEnabled() || CommandLine.arguments.contains("--auto-test")
-        ocrItems = []; ocrDone = !captureThisSession; shotReady = false
+        ocrItems = []; ocrDone = false; shotReady = false
+        screenPermMissing = !CGPreflightScreenCaptureAccess()
+        rebuildStatusBarMenu()
 
         let targetScreen = NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
@@ -1326,26 +1362,11 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 2b) 全屏窗口候选(落钉按坐标定位「钉真正落在哪个窗口」,钉在副窗/浏览器页上时信息签才对)
-        windowCandidates = []
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                 kCGNullWindowID) as? [[String: Any]] {
-            for w in list {
-                guard (w[kCGWindowLayer as String] as? Int) == 0,
-                      let b = w[kCGWindowBounds as String] as? [String: Any],
-                      let x = cgInt(b["X"]), let y = cgInt(b["Y"]),
-                      let bw = cgInt(b["Width"]), let bh = cgInt(b["Height"]),
-                      bw > 40, bh > 40 else { continue }
-                let lx = x - Int(cgMinX), ly = y - Int(cgMinY)
-                guard lx < screenW, ly < screenH, lx + bw > 0, ly + bh > 0 else { continue }
-                windowCandidates.append((owner: w[kCGWindowOwnerName as String] as? String ?? "",
-                                         title: w[kCGWindowName as String] as? String ?? "",
-                                         frame: [lx, ly, bw, bh]))
-            }
-        }
+        // 2b) 全屏窗口候选(含精确进程 PID/Bundle ID/路径/窗口 ID,供落钉按坐标精准定位)
+        refreshWindowCandidates()
 
-        // 4) 实时模式先把透明层盖上,截图留到导出,这样滚动和点击可以交给下层。
-        //    非实时(live=false)仍是原来的「先冻截图再画」。
+        // 4) 实时模式先把透明层盖上,同时后台异步抓一帧内存图跑本地 Vision OCR(不写盘不发图,保证 0 截图模式也有 OCR)。
+        //    非实时(live=false)且开启截图仍是「先冻截图再画」。
         let pxScale = targetScreen.backingScaleFactor
         if live || !captureThisSession {
             scale = Double(pxScale)
@@ -1354,9 +1375,90 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             imgH = Int((Double(screenH) * scaleY).rounded())
             shotArrived(nil)
             startLiveTracking()
+            runLiveBackgroundOCR(displayID: displayID, wanted: wanted, pxScale: pxScale, gen: gen)
         } else {
             captureDisplay(displayID: displayID, wanted: wanted, pxScale: pxScale) { [weak self] cg in
                 self?.shotArrived(cg)
+            }
+        }
+    }
+
+    /// 刷新目标屏上的可见 layer0 窗口列表(按 Z 序前→后,排除 DingCode 自身与透明窗),
+    /// 携带精确 PID / Bundle ID / App 路径 / Window ID,用于每颗钉精准定位目标进程。
+    func refreshWindowCandidates() {
+        windowCandidates = []
+        guard screenW > 0, screenH > 0 else { return }
+        let myPid = Int(getpid())
+        var appCache: [Int: NSRunningApplication] = [:]
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return }
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let x = cgInt(b["X"]), let y = cgInt(b["Y"]),
+                  let bw = cgInt(b["Width"]), let bh = cgInt(b["Height"]),
+                  bw > 40, bh > 40 else { continue }
+            if let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0.01 { continue }
+            let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.intValue ?? 0
+            if pid == myPid { continue }
+            let lx = x - cgOriginX, ly = y - cgOriginY
+            guard lx < screenW, ly < screenH, lx + bw > 0, ly + bh > 0 else { continue }
+            let app: NSRunningApplication?
+            if let cached = appCache[pid] {
+                app = cached
+            } else if pid > 0, let found = NSRunningApplication(processIdentifier: pid_t(pid)) {
+                appCache[pid] = found
+                app = found
+            } else {
+                app = nil
+            }
+            let ownerRaw = (w[kCGWindowOwnerName as String] as? String) ?? ""
+            let owner = ownerRaw.isEmpty ? (app?.localizedName ?? "") : ownerRaw
+            let title = (w[kCGWindowName as String] as? String) ?? ""
+            let wid = (w[kCGWindowNumber as String] as? NSNumber)?.intValue ?? 0
+            windowCandidates.append(WindowCandidate(owner: owner,
+                                                    title: title,
+                                                    frame: [lx, ly, bw, bh],
+                                                    pid: pid,
+                                                    bundleId: app?.bundleIdentifier,
+                                                    path: app?.bundleURL?.path,
+                                                    windowId: wid))
+        }
+    }
+
+    /// 实时/无截图模式下异步抓一帧内存图跑本地 Vision OCR:不存 PNG、不外发截图,跑完即释放内存图。
+    func runLiveBackgroundOCR(displayID: CGDirectDisplayID, wanted: NSRect, pxScale: CGFloat, gen: Int,
+                              forceRefresh: Bool = false, completion: (() -> Void)? = nil) {
+        captureDisplay(displayID: displayID, wanted: wanted, pxScale: pxScale) { [weak self] cg in
+            guard let self, self.sessionGen == gen else { completion?(); return }
+            guard let cg else {
+                self.ocrDone = true
+                self.screenPermMissing = !CGPreflightScreenCaptureAccess()
+                self.overlay?.annoView.refreshPinSigns()
+                if self.screenPermMissing {
+                    self.overlay?.annoView.flashBubble("⚠ 未授予屏幕录制权限：OCR 与窗口标题不可用（点菜单栏开启）")
+                }
+                completion?()
+                return
+            }
+            self.screenPermMissing = false
+            // 同步实际抓图尺寸比例,避免系统缩放与 backingScale 偏差导致 OCR 坐标漂移
+            let newX = Double(cg.width) / Double(max(self.screenW, 1))
+            let newY = Double(cg.height) / Double(max(self.screenH, 1))
+            if self.scale > 0, self.scaleY > 0, (abs(self.scale - newX) > 0.02 || abs(self.scaleY - newY) > 0.02) {
+                self.overlay?.annoView.rescalePixels(x: newX / self.scale, y: newY / self.scaleY)
+                self.imgW = cg.width; self.imgH = cg.height
+                self.scale = newX; self.scaleY = newY
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let items = Self.runOCR(cgImage: cg)
+                DispatchQueue.main.async {
+                    guard let self, self.sessionGen == gen else { completion?(); return }
+                    self.ocrItems = items
+                    self.ocrDone = true
+                    self.overlay?.annoView.refreshPinSigns(force: forceRefresh)
+                    completion?()
+                }
             }
         }
     }
@@ -1412,17 +1514,16 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 截图像素坐标 → 钉所在窗口(含该点的候选中取面积最小者=最精确窗;无则 nil)
-    func windowAt(x px: Int, y py: Int) -> (owner: String, title: String, frame: [Int])? {
+    /// 截图像素坐标 → 钉所在窗口(实时刷新 Z 序后取视觉最前命中窗;无则 nil)
+    func windowAt(x px: Int, y py: Int, refresh: Bool = true) -> WindowCandidate? {
+        if refresh { refreshWindowCandidates() }
         let sx = Double(px) / scale, sy = Double(py) / (scaleY == 0 ? scale : scaleY)
         // CGWindowList 返回序=Z 序前→后;取第一个包含该点的 layer0 窗(视觉最前=钉子所见)。
-        // 261014 前旧法「包含点最小面积窗」在多窗重叠时记成被盖住的下层小窗
-        // (实测 14 钉 owner 大量误记「系统信息/访达」),anno-bridge 修正。
         for c in windowCandidates {
             let f = c.frame
             if sx >= Double(f[0]) && sx <= Double(f[0] + f[2]) &&
                sy >= Double(f[1]) && sy <= Double(f[1] + f[3]) {
-                return (c.owner, c.title, f)
+                return c
             }
         }
         return nil
@@ -1453,24 +1554,28 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             win.annoView.bgImage = NSImage(cgImage: cg,
                                            size: NSSize(width: self.screenW, height: self.screenH))
         } else {
-            if !live {
+            if !live && captureThisSession {
                 imgW = screenW; imgH = screenH; scale = 1; scaleY = 1
+                ocrDone = true
             }
-            ocrDone = true
         }
 
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)   // 修「首击不算」:无激活时第一次点击只激活窗口不进画布
         overlay = win
         win.annoView.noticeBanner = noticeBannerText()
-        if live && cg == nil {
+        if screenPermMissing {
+            win.annoView.flashBubble("⚠ 未授予屏幕录制权限：OCR 与窗口标题不可用（点菜单栏开启）")
+        } else if live && cg == nil {
             win.annoView.flashBubble("实时:滚轮穿透 · 按住⌥操作下层 · ⌥⌘P锁定")
         }
 
         if let cg {
+            let gen = sessionGen
             DispatchQueue.global(qos: .userInitiated).async {
                 let items = Self.runOCR(cgImage: cg)
                 DispatchQueue.main.async {
+                    guard self.sessionGen == gen else { return }
                     self.ocrItems = items
                     self.ocrDone = true
                     self.overlay?.annoView.refreshPinSigns()
@@ -1499,14 +1604,24 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         return out
     }
 
-    /// 钉子近邻文本:半径内按距离取最近若干行(2x 截图上 220px≈110pt 视觉半径)
-    func ocrNear(x: Int, y: Int, radius: Double = 220.0, limit: Int = 8) -> String {
+    /// 钉子近邻文本:按「点到文本框边界距离」排序(解决宽标题/表格行边沿落钉因中心距偏大被漏掉或定位漂移的问题)
+    func ocrNear(x: Int, y: Int, radius: Double = 260.0, limit: Int = 8) -> String {
         guard !ocrItems.isEmpty else { return ocrDone ? "" : "OCR…" }
         let px = Double(x), py = Double(y)
+        let effRadius = max(radius, 130.0 * max(scale, 1.0))
         let hits = ocrItems
-            .map { (text: $0.text, d: hypot($0.cx - px, $0.cy - py)) }
-            .filter { $0.d <= radius }
-            .sorted { $0.d < $1.d }
+            .map { item -> (text: String, boxDist: Double, centerDist: Double) in
+                let dx = max(0.0, abs(px - item.cx) - item.w / 2.0)
+                let dy = max(0.0, abs(py - item.cy) - item.h / 2.0)
+                return (text: item.text,
+                        boxDist: hypot(dx, dy),
+                        centerDist: hypot(item.cx - px, item.cy - py))
+            }
+            .filter { $0.boxDist <= effRadius }
+            .sorted { a, b in
+                if abs(a.boxDist - b.boxDist) > 1.0 { return a.boxDist < b.boxDist }
+                return a.centerDist < b.centerDist
+            }
             .prefix(limit)
         return hits.map { $0.text.count > 42 ? String($0.text.prefix(42)) + "…" : $0.text }
             .joined(separator: " | ")
@@ -1516,7 +1631,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
     /// 钉所在窗属浏览器名单→发桥 resolve(-ANNOSYNC);结果异步回填 pin.pageInfo
     static let browserOwners = ["Safari", "Chrome", "Edge", "Firefox", "Arc", "浏览器"]
-    func bridgeResolveIfBrowser(win: (owner: String, title: String, frame: [Int])?,
+    func bridgeResolveIfBrowser(win: WindowCandidate?,
                                 xPx: Int, yPx: Int,
                                 completion: @escaping ([String: Any]?) -> Void) {
         guard let win, AnnoController.browserOwners.contains(where: { win.owner.contains($0) }) else {
@@ -1561,8 +1676,20 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             return
         }
         if !captureThisSession && shotCG == nil {
-            ocrDone = true
             BridgeServer.shared.drain(seconds: 0.4)
+            // 实时模式中途可能滚动过页面:若已有屏幕录制权限,导出前用最新一帧内存图刷一次 OCR(不写 PNG)
+            if live && !screenPermMissing && !view.items.isEmpty {
+                let displayID = (NSScreen.screens.first { $0.frame == targetFrame }
+                    ?? NSScreen.main)?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0
+                let pxScale = CGFloat(scale == 0 ? 2 : scale)
+                let gen = sessionGen
+                ocrDone = false
+                runLiveBackgroundOCR(displayID: displayID, wanted: targetFrame, pxScale: pxScale, gen: gen, forceRefresh: true) { [weak self] in
+                    guard let self else { done?(); return }
+                    self.writeSession(copy: copyToPasteboard, forceAutofix: forceAutofix, done: done)
+                }
+                return
+            }
             writeSession(copy: copyToPasteboard, forceAutofix: forceAutofix, done: done)
             return
         }
@@ -1588,21 +1715,22 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             CGImageDestinationFinalize(dest)
             shotURL = url
         }
+        let gen = sessionGen
         ocrDone = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let items = Self.runOCR(cgImage: cg)
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.sessionGen == gen else { return }
                 self.ocrItems = items
                 self.ocrDone = true
-                self.overlay?.annoView.refreshPinSigns()
+                self.overlay?.annoView.refreshPinSigns(force: true)
             }
         }
     }
 
     func writeSession(copy copyToPasteboard: Bool, forceAutofix: Bool = false, done: (() -> Void)? = nil) {
         guard let view = overlay?.annoView else { done?(); return }
-        let deadline = Date().addingTimeInterval(ocrDone ? 0 : 1.2)
+        let deadline = Date().addingTimeInterval(ocrDone ? 0 : 1.8)
         while !ocrDone && Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
@@ -1914,26 +2042,47 @@ final class AnnoController: NSObject, NSApplicationDelegate {
         var arrows: [[String: Any]] = []
         var boxes: [[String: Any]] = []
         var labels: [[String: Any]] = []
+        var pinProcesses: [(pid: Int, owner: String, bundleId: String?, path: String?, title: String?, frame: [Int]?)] = []
+        let syEff = scaleY == 0 ? scale : scaleY
         for it in items {
             switch it {
             case .pin(let p):
                 var near = p.ocrNearby
-                if near == "OCR…" { near = ocrNear(x: p.x, y: p.y) }
+                if (near.isEmpty || near == "OCR…") && !ocrItems.isEmpty {
+                    near = ocrNear(x: p.x, y: p.y)
+                } else if near == "OCR…" {
+                    near = ""
+                }
                 var d: [String: Any] = ["id": p.id, "x_px": p.x, "y_px": p.y, "ocr_nearby": near,
                                         "pin_type": p.pinType, "status": p.status]
                 if let note = p.note { d["note"] = note }
                 if let o = p.windowOwner {
-                    d["window"] = ["owner": o, "title": p.windowTitle ?? ""] as [String: Any]
+                    var wobj: [String: Any] = ["owner": o, "title": p.windowTitle ?? ""]
+                    if let pid = p.windowPid, pid > 0 { wobj["pid"] = pid }
+                    if let bid = p.windowBundleId, !bid.isEmpty { wobj["bundle_id"] = bid }
+                    if let path = p.windowPath, !path.isEmpty { wobj["path"] = path }
+                    if let wid = p.windowId, wid > 0 { wobj["window_id"] = wid }
+                    if let f = p.windowFrame {
+                        wobj["frame_pt"] = f
+                        wobj["frame_px"] = [Int((Double(f[0]) * scale).rounded()),
+                                            Int((Double(f[1]) * syEff).rounded()),
+                                            Int((Double(f[2]) * scale).rounded()),
+                                            Int((Double(f[3]) * syEff).rounded())]
+                    }
+                    d["window"] = wobj
+                    if let pid = p.windowPid, pid > 0 {
+                        pinProcesses.append((pid: pid, owner: o, bundleId: p.windowBundleId,
+                                             path: p.windowPath, title: p.windowTitle, frame: p.windowFrame))
+                    }
                 }
                 // 归一化坐标:优先相对「钉所在窗口」(语义正确:钉在该窗内的相对位置);
                 // 无窗信息时退回会话主窗(此时 nx/ny 才可能是窗外负值)
                 let base = p.windowFrame ?? windowInfo.framePx
                 if let f = base {
-                    let sy = scaleY == 0 ? scale : scaleY
                     let fx = Double(f[0]) * scale
-                    let fy = Double(f[1]) * sy
+                    let fy = Double(f[1]) * syEff
                     let fw = Double(f[2]) * scale
-                    let fh = Double(f[3]) * sy
+                    let fh = Double(f[3]) * syEff
                     let nx = (Double(p.x) - fx) / fw
                     let ny = (Double(p.y) - fy) / fh
                     d["window_nx"] = (nx * 1000).rounded() / 1000
@@ -1962,6 +2111,24 @@ final class AnnoController: NSObject, NSApplicationDelegate {
                                "text": t.text, "color": t.color])
             }
         }
+        // 若所有钉子都落在同一个真实进程窗口,且与先前前台 App 不一致(例如从状态栏/IDE 激活后钉旁边浏览器),
+        // 顶层 app 与 window 自动对齐到真实被钉进程,避免 AI 被错误进程误导。
+        var effectiveApp = appInfo
+        var effectiveWin = windowInfo
+        let uniquePids = Set(pinProcesses.map { $0.pid })
+        if uniquePids.count == 1, let first = pinProcesses.first, first.pid != appInfo.pid {
+            effectiveApp = AppInfo(bundleId: first.bundleId, name: first.owner, path: first.path, pid: first.pid)
+            if let f = first.frame {
+                effectiveWin = WindowInfo(title: (first.title ?? "").isEmpty ? nil : first.title, framePx: f)
+            }
+        }
+        var winDict: [String: Any] = [
+            "title": effectiveWin.title ?? NSNull(),
+            "frame_px": effectiveWin.framePx ?? NSNull(),
+        ]
+        if let f = effectiveWin.framePx {
+            winDict["frame_pt"] = f
+        }
         let json: [String: Any] = [
             "schema": "dingcode-desktop-v1",
             "tool": "dingcode",
@@ -1970,15 +2137,14 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             "duration_s": round(Date().timeIntervalSince(sessionStart) * 10) / 10,
             "machine": Host.current().localizedName ?? Host.current().name ?? "unknown",
             "user": NSUserName(),
-            "app": ["pid": appInfo.pid,
-                    "bundle_id": appInfo.bundleId ?? NSNull(),
-                    "name": appInfo.name ?? NSNull(),
-                    "path": appInfo.path ?? NSNull()] as [String: Any],
+            "app": ["pid": effectiveApp.pid,
+                    "bundle_id": effectiveApp.bundleId ?? NSNull(),
+                    "name": effectiveApp.name ?? NSNull(),
+                    "path": effectiveApp.path ?? NSNull()] as [String: Any],
             "screen": ["width_px": imgW, "height_px": imgH,
                        "point_w": screenW, "point_h": screenH,
                        "scale": scale, "scale_x": scale, "scale_y": scaleY] as [String: Any],
-            "window": ["title": windowInfo.title ?? NSNull(),
-                       "frame_px": windowInfo.framePx ?? NSNull()] as [String: Any],
+            "window": winDict,
             "pins": pins,
             "arrows": arrows,
             "boxes": boxes,
@@ -1989,6 +2155,8 @@ final class AnnoController: NSObject, NSApplicationDelegate {
             "label_count": labels.count,
             "screenshot": shotURL?.lastPathComponent ?? NSNull(),
             "screen_capture_ok": (shotCG != nil),
+            "ocr_ok": !ocrItems.isEmpty,
+            "screen_permission": !screenPermMissing,
             "live": live,
             "project": syncChoice().project,
             "redacted": redactEnabled(),
@@ -3492,11 +3660,13 @@ final class AnnotationView: NSView {
     func addPin(at p: NSPoint) {
         let (x, y) = ptToPx(p)
         let near = controller?.ocrNear(x: x, y: y) ?? ""
-        let win = controller?.windowAt(x: x, y: y)
+        let win = controller?.windowAt(x: x, y: y, refresh: true)
         let pinId = nextId
         items.append(.pin(PinRecord(id: pinId, x: x, y: y, ocrNearby: near, note: nil,
                                     windowOwner: win?.owner, windowTitle: win?.title,
-                                    windowFrame: win?.frame, pageInfo: nil, pinType: pinType)))
+                                    windowFrame: win?.frame, windowPid: win?.pid,
+                                    windowBundleId: win?.bundleId, windowPath: win?.path,
+                                    windowId: win?.windowId, pageInfo: nil, pinType: pinType)))
         if stepMode && editionAllows("steps") { stepMarks.append((x, y)) }
         let idx = items.count - 1
         nextId += 1
@@ -3512,7 +3682,7 @@ final class AnnotationView: NSView {
 
     /// 桥 resolve 发起+异步回填(-ANNOSYNC);undo/clear 后按 id 防错位,主线程回填
     func bridgeBackfill(idx: Int, pinId: Int,
-                        win: (owner: String, title: String, frame: [Int])?,
+                        win: WindowCandidate?,
                         xPx: Int, yPx: Int) {
         controller?.bridgeResolveIfBrowser(win: win, xPx: xPx, yPx: yPx) { [weak self] page in
             guard let page else { return }
@@ -3692,11 +3862,13 @@ final class AnnotationView: NSView {
     func debugAddPin(atPoint p: NSPoint) {
         let (x, y) = ptToPx(p)
         let near = controller?.ocrNear(x: x, y: y) ?? ""
-        let win = controller?.windowAt(x: x, y: y)
+        let win = controller?.windowAt(x: x, y: y, refresh: true)
         let pinId = nextId
         items.append(.pin(PinRecord(id: pinId, x: x, y: y, ocrNearby: near, note: nil,
                                     windowOwner: win?.owner, windowTitle: win?.title,
-                                    windowFrame: win?.frame, pageInfo: nil, pinType: pinType)))
+                                    windowFrame: win?.frame, windowPid: win?.pid,
+                                    windowBundleId: win?.bundleId, windowPath: win?.path,
+                                    windowId: win?.windowId, pageInfo: nil, pinType: pinType)))
         let idx = items.count - 1
         nextId += 1
         needsDisplay = true
@@ -3726,12 +3898,22 @@ final class AnnotationView: NSView {
         items.removeAll()
         needsDisplay = true
     }
-    func refreshPinSigns() {
-        // OCR 就绪后,把落钉时尚未出结果的钉子("OCR…")补查回填
+    func refreshPinSigns(force: Bool = false) {
+        // OCR 就绪后,把落钉时尚未出结果的钉子("OCR…" 或空串)补查回填;force=true 时用最新帧强制刷新
+        let hasOcr = !(controller?.ocrItems.isEmpty ?? true)
+        let done = controller?.ocrDone ?? true
         for i in items.indices {
-            if case .pin(var p) = items[i], p.ocrNearby == "OCR…" {
-                p.ocrNearby = controller?.ocrNear(x: p.x, y: p.y) ?? ""
-                items[i] = .pin(p)
+            if case .pin(var p) = items[i] {
+                if force && hasOcr {
+                    p.ocrNearby = controller?.ocrNear(x: p.x, y: p.y) ?? ""
+                    items[i] = .pin(p)
+                } else if (p.ocrNearby.isEmpty || p.ocrNearby == "OCR…") && hasOcr {
+                    p.ocrNearby = controller?.ocrNear(x: p.x, y: p.y) ?? ""
+                    items[i] = .pin(p)
+                } else if p.ocrNearby == "OCR…" && done {
+                    p.ocrNearby = ""
+                    items[i] = .pin(p)
+                }
             }
         }
         needsDisplay = true
@@ -4113,8 +4295,9 @@ final class AnnotationView: NSView {
             lines.append("✎ " + (n.count > 34 ? String(n.prefix(34)) + "…" : n))
         }
         if let o = p.windowOwner, !o.isEmpty {
+            let pidTag = (p.windowPid ?? 0) > 0 ? " [\(p.windowPid!)]" : ""
             let t = (p.windowTitle ?? "").isEmpty ? "" : " · " + String(p.windowTitle!.prefix(24))
-            lines.append("win: " + o + t)
+            lines.append("win: " + o + pidTag + t)
         }
         if let n = controller?.appInfo.name, n != (p.windowOwner ?? "") { lines.append("app: " + n) }
         if !p.ocrNearby.isEmpty {
@@ -4394,7 +4577,7 @@ final class AnnotationView: NSView {
     }
 
     func rememberAnchor(pinId: Int, xPx: Int, yPx: Int,
-                        win: (owner: String, title: String, frame: [Int])?) {
+                        win: WindowCandidate?) {
         guard controller?.live == true else { return }
         guard AXIsProcessTrusted() else { return }
         let sx = controller?.scale ?? 1
@@ -4429,12 +4612,19 @@ final class AnnotationView: NSView {
             pin.anchorDX = gx - f.x
             pin.anchorDY = gy - f.y
             pin.anchorKey = axRole(el)
-            if pin.ocrNearby.isEmpty, let text = axText(el), !text.isEmpty { pin.ocrNearby = text }
+            if (pin.ocrNearby.isEmpty || pin.ocrNearby == "OCR…"), let text = axText(el), !text.isEmpty { pin.ocrNearby = text }
             axByPin[pinId] = el
         } else if !browser, let area = scrollArea(from: el), let sample = readScroll(area) {
             pin.anchorKind = "scroll"
             pin.scroll = sample
             scrollByPin[pinId] = area
+        } else if browser {
+            // 浏览器内不做 AX 位置跟随(防滚屏漂移),但仍提取控件文本做 OCR 兜底
+            if (pin.ocrNearby.isEmpty || pin.ocrNearby == "OCR…"), let text = axText(el), !text.isEmpty {
+                pin.ocrNearby = text
+                needsDisplay = true
+            }
+            if pin.anchorKey == nil { pin.anchorKey = axRole(el) }
         }
         items[idx] = .pin(pin)
     }
