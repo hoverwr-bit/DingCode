@@ -1565,6 +1565,7 @@ final class AnnoController: NSObject, NSApplicationDelegate {
 
         let win = AnnotationWindow(frame: targetFrame)
         win.annoView.controller = self
+        win.annoView.syncToolbarWithController()
 
         if let cg {
             imgW = cg.width; imgH = cg.height
@@ -3519,6 +3520,58 @@ final class AnnotationWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
+// MARK: - 工具栏按钮(自绘圆角胶囊底色,避免 AppKit 覆盖变灰;0ms 实时悬浮提示回调)
+
+final class ToolbarButton: NSButton {
+    var pillBg: NSColor = NSColor.white.withAlphaComponent(0.08) { didSet { needsDisplay = true } }
+    var pillBorder: NSColor = .clear { didSet { needsDisplay = true } }
+    var pillBorderWidth: CGFloat = 0 { didSet { needsDisplay = true } }
+    var pillRadius: CGFloat = 8 { didSet { needsDisplay = true } }
+    var hoverText: String = ""
+    var onHover: ((String?) -> Void)?
+    private var isHovering = false
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for a in trackingAreas { removeTrackingArea(a) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        needsDisplay = true
+        if !hoverText.isEmpty { onHover?(hoverText) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        needsDisplay = true
+        onHover?(nil)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: r, xRadius: pillRadius, yRadius: pillRadius)
+        pillBg.setFill()
+        path.fill()
+        if isHovering {
+            NSColor.white.withAlphaComponent(0.18).setFill()
+            path.fill()
+        }
+        if pillBorderWidth > 0 {
+            pillBorder.setStroke()
+            path.lineWidth = pillBorderWidth
+            path.stroke()
+        } else if isHovering {
+            NSColor.white.withAlphaComponent(0.42).setStroke()
+            path.lineWidth = 1.0
+            path.stroke()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 // MARK: - 可拖动工具条容器(点空白区拖动避遮挡;点按钮不触发拖)
 
 final class DragBar: NSView {
@@ -4912,22 +4965,31 @@ final class AnnotationView: NSView {
         }
     }
     var toolBarAdded = false
-    var modeSelectBtn: NSButton?
-    var shotToggleBtn: NSButton?
-    var guideToggleBtn: NSButton?
-    var modeArrowBtn: NSButton?
-    var modeBoxBtn: NSButton?
-    var modeEllipseBtn: NSButton?
-    var modeSpotBtn: NSButton?
-    var modeTextBtn: NSButton?
-    var colorBtns: [(String, NSButton)] = []
-    var widthBtns: [(Int, NSButton)] = []
-    var undoBtn: NSButton?
-    var clearBtn: NSButton?
-    var cancelBtn: NSButton?
-    var doneBtn: NSButton?
-    var runCliBtn: NSButton?
+    var hoverToolbarHint: String?
+    var modeSelectBtn: ToolbarButton?
+    var shotToggleBtn: ToolbarButton?
+    var guideToggleBtn: ToolbarButton?
+    var modeArrowBtn: ToolbarButton?
+    var modeBoxBtn: ToolbarButton?
+    var modeEllipseBtn: ToolbarButton?
+    var modeSpotBtn: ToolbarButton?
+    var modeTextBtn: ToolbarButton?
+    var colorBtns: [(String, ToolbarButton)] = []
+    var widthBtns: [(Int, ToolbarButton)] = []
+    var undoBtn: ToolbarButton?
+    var clearBtn: ToolbarButton?
+    var cancelBtn: ToolbarButton?
+    var doneBtn: ToolbarButton?
+    var runCliBtn: ToolbarButton?
     var modeHintLabel: NSTextField?
+
+    func syncToolbarWithController() {
+        guard toolBarAdded else { return }
+        refreshModeButtons()
+        refreshColorButtons()
+        refreshWidthButtons()
+        refreshLocalizedUI()
+    }
 
     func modeHint(_ mode: Int) -> String {
         if !editionAllows("marks") {
@@ -4944,36 +5006,41 @@ final class AnnotationView: NSView {
         }
     }
 
+    private func setBtnTip(_ btn: ToolbarButton?, _ tip: String) {
+        btn?.toolTip = tip
+        btn?.hoverText = tip
+    }
+
     func refreshLocalizedUI() {
         let marks = editionAllows("marks")
-        modeSelectBtn?.toolTip = dingcodeText(marks ? "select" : "hint.select.community")
+        setBtnTip(modeSelectBtn, dingcodeText(marks ? "select" : "hint.select.community"))
         if marks {
-            modeArrowBtn?.toolTip = dingcodeText("arrow")
-            modeBoxBtn?.toolTip = dingcodeText("box")
-            modeEllipseBtn?.toolTip = dingcodeText("ellipse")
-            modeSpotBtn?.toolTip = dingcodeText("spot")
-            modeTextBtn?.toolTip = dingcodeText("text")
+            setBtnTip(modeArrowBtn, dingcodeText("arrow"))
+            setBtnTip(modeBoxBtn, dingcodeText("box"))
+            setBtnTip(modeEllipseBtn, dingcodeText("ellipse"))
+            setBtnTip(modeSpotBtn, dingcodeText("spot"))
+            setBtnTip(modeTextBtn, dingcodeText("text"))
             let colorKeys = ["red": "color.red", "yellow": "color.yellow", "cyan": "color.cyan"]
             for (name, btn) in colorBtns {
-                btn.toolTip = dingcodeText(colorKeys[name] ?? name)
+                setBtnTip(btn, dingcodeText(colorKeys[name] ?? name))
             }
             let widthKeys: [Int: String] = [2: "width.thin", 4: "width.medium", 6: "width.thick"]
             for (w, btn) in widthBtns {
-                btn.toolTip = dingcodeText(widthKeys[w] ?? "width.medium")
+                setBtnTip(btn, dingcodeText(widthKeys[w] ?? "width.medium"))
             }
         } else {
-            modeArrowBtn?.toolTip = dingcodeText("pin")
+            setBtnTip(modeArrowBtn, dingcodeText("pin"))
         }
         refreshShotButton()
         refreshGuideButton()
-        undoBtn?.toolTip = dingcodeText("undo")
-        clearBtn?.toolTip = dingcodeText("clear")
-        cancelBtn?.toolTip = dingcodeText("discard")
-        doneBtn?.toolTip = dingcodeText("done")
+        setBtnTip(undoBtn, dingcodeText("undo"))
+        setBtnTip(clearBtn, dingcodeText("clear"))
+        setBtnTip(cancelBtn, dingcodeText("discard"))
+        setBtnTip(doneBtn, dingcodeText("done"))
         #if !APPSTORE
         if let rb = runCliBtn {
             let eng = controller?.loadAutoConfig().engine ?? "claude"
-            rb.toolTip = "\(dingcodeText("run_cli")) (\(eng))"
+            setBtnTip(rb, "\(dingcodeText("run_cli")) (\(eng))")
         }
         #endif
         updateHintPill()
@@ -4981,9 +5048,16 @@ final class AnnotationView: NSView {
 
     func updateHintPill() {
         guard let hint = modeHintLabel else { return }
-        let txt = modeHint(drawMode)
+        let isHover = (hoverToolbarHint != nil && !(hoverToolbarHint ?? "").isEmpty)
+        let txt = isHover ? hoverToolbarHint! : modeHint(drawMode)
         hint.stringValue = txt
-        let w = min(bounds.width - 24, max(220, ceil((txt as NSString).size(withAttributes: [
+        hint.backgroundColor = isHover
+            ? NSColor(calibratedRed: 0.06, green: 0.14, blue: 0.24, alpha: 0.95)
+            : NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.88)
+        hint.layer?.borderColor = (isHover
+            ? NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 0.85)
+            : NSColor.white.withAlphaComponent(0.18)).cgColor
+        let w = min(bounds.width - 24, max(200, ceil((txt as NSString).size(withAttributes: [
             .font: NSFont.systemFont(ofSize: 12.5, weight: .medium)
         ]).width) + 28))
         hint.frame = NSRect(x: max(12, bounds.midX - w / 2), y: 72, width: w, height: 24)
@@ -4996,21 +5070,28 @@ final class AnnotationView: NSView {
         return div
     }
 
+    private func bindHover(_ b: ToolbarButton) {
+        b.onHover = { [weak self] text in
+            self?.hoverToolbarHint = text
+            self?.updateHintPill()
+        }
+    }
+
     private func symbolBtn(_ symbol: String, size: CGFloat = 15, weight: NSFont.Weight = .medium,
-                           frame: NSRect, tint: NSColor = .white) -> NSButton {
-        let b = NSButton(title: "", target: self, action: nil)
+                           frame: NSRect, tint: NSColor = .white) -> ToolbarButton {
+        let b = ToolbarButton(title: "", target: self, action: nil)
         b.frame = frame
         b.isBordered = false
         b.imagePosition = .imageOnly
-        b.wantsLayer = true
-        b.layer?.cornerRadius = 8
-        b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        b.pillRadius = 8
+        b.pillBg = NSColor.white.withAlphaComponent(0.08)
         let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
         if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
             img.isTemplate = true
             b.image = img
         }
         b.contentTintColor = tint
+        bindHover(b)
         return b
     }
 
@@ -5076,18 +5157,18 @@ final class AnnotationView: NSView {
         bar.addSubview(sel); modeSelectBtn = sel; x += btnW + gap
 
         if marks {
-            let toolSpecs: [(String, Int, (NSButton) -> Void)] = [
+            let toolSpecs: [(String, Int, (ToolbarButton) -> Void)] = [
                 ("arrow.up.right", 21, { self.modeArrowBtn = $0 }),
                 ("rectangle", 22, { self.modeBoxBtn = $0 }),
                 ("oval", 23, { self.modeEllipseBtn = $0 }),
                 ("viewfinder", 24, { self.modeSpotBtn = $0 }),
-                ("character.textbox", 25, { self.modeTextBtn = $0 }),
             ]
             for (sym, tag, assign) in toolSpecs {
                 let b = symbolBtn(sym, size: 15, weight: .semibold, frame: NSRect(x: x, y: btnY, width: btnW, height: btnH))
                 b.tag = tag; b.action = #selector(pickMode(_:))
                 bar.addSubview(b); assign(b); x += btnW + gap
             }
+            modeTextBtn = nil
 
             // Divider -> Zone 2: Style (colors + genuine 3-thickness stroke bars)
             x += 4; bar.addSubview(toolbarDivider(x: x)); x += 9
@@ -5102,15 +5183,15 @@ final class AnnotationView: NSView {
             x += 6
             widthBtns = []
             for (widthVal, barH, tag) in [(2, CGFloat(1.8), 11), (4, CGFloat(3.8), 12), (6, CGFloat(6.5), 13)] {
-                let wb = NSButton(title: "", target: self, action: #selector(pickWidth(_:)))
+                let wb = ToolbarButton(title: "", target: self, action: #selector(pickWidth(_:)))
                 wb.frame = NSRect(x: x, y: btnY, width: 30, height: btnH)
                 wb.isBordered = false
                 wb.imagePosition = .imageOnly
                 wb.image = strokeBarImage(thickness: barH)
                 wb.contentTintColor = .white
-                wb.wantsLayer = true
-                wb.layer?.cornerRadius = 8
+                wb.pillRadius = 8
                 wb.tag = tag
+                bindHover(wb)
                 bar.addSubview(wb)
                 widthBtns.append((widthVal, wb))
                 x += 34
@@ -5147,8 +5228,8 @@ final class AnnotationView: NSView {
 
         let dBtn = symbolBtn("checkmark", size: 17, weight: .bold, frame: NSRect(x: x, y: btnY, width: 48, height: btnH), tint: .white)
         dBtn.action = #selector(doneNow)
-        dBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.64, blue: 0.29, alpha: 1.0).cgColor
-        dBtn.layer?.cornerRadius = 8
+        dBtn.pillBg = NSColor(calibratedRed: 0.09, green: 0.64, blue: 0.29, alpha: 1.0)
+        dBtn.pillRadius = 8
         bar.addSubview(dBtn); doneBtn = dBtn; x += 52
 
 
@@ -5181,22 +5262,32 @@ final class AnnotationView: NSView {
         guard let c = controller else { return }
         c.captureThisSession.toggle()
         refreshShotButton()
+        if hoverToolbarHint != nil {
+            hoverToolbarHint = shotToggleBtn?.hoverText
+            updateHintPill()
+        }
     }
 
     @objc func toggleGuides() {
         guard let c = controller else { return }
         c.setGuidesEnabled(!c.guidesEnabled)
         refreshGuideButton()
+        if hoverToolbarHint != nil {
+            hoverToolbarHint = guideToggleBtn?.hoverText
+            updateHintPill()
+        }
         needsDisplay = true
     }
 
     func refreshGuideButton() {
-        let on = controller?.guidesEnabled == true
+        let on = controller?.guidesEnabled ?? true
         guideToggleBtn?.contentTintColor = on ? .black : NSColor.white.withAlphaComponent(0.75)
-        guideToggleBtn?.layer?.backgroundColor = (on
+        guideToggleBtn?.pillBg = on
             ? NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
-            : NSColor.white.withAlphaComponent(0.08)).cgColor
-        guideToggleBtn?.toolTip = dingcodeText(on ? "guides.on" : "guides.off")
+            : NSColor.white.withAlphaComponent(0.08)
+        guideToggleBtn?.pillBorder = on ? NSColor.white.withAlphaComponent(0.65) : .clear
+        guideToggleBtn?.pillBorderWidth = on ? 1.2 : 0
+        setBtnTip(guideToggleBtn, dingcodeText(on ? "guides.on" : "guides.off"))
     }
 
     func refreshShotButton() {
@@ -5208,13 +5299,17 @@ final class AnnotationView: NSView {
                 shotToggleBtn?.image = img
             }
             shotToggleBtn?.contentTintColor = .black
-            shotToggleBtn?.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.68, blue: 0.08, alpha: 1.0).cgColor
+            shotToggleBtn?.pillBg = NSColor(calibratedRed: 0.96, green: 0.68, blue: 0.08, alpha: 1.0)
+            shotToggleBtn?.pillBorder = NSColor.white.withAlphaComponent(0.65)
+            shotToggleBtn?.pillBorderWidth = 1.2
         } else {
             shotToggleBtn?.image = slashedCameraImage()
             shotToggleBtn?.contentTintColor = NSColor.white.withAlphaComponent(0.75)
-            shotToggleBtn?.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            shotToggleBtn?.pillBg = NSColor.white.withAlphaComponent(0.08)
+            shotToggleBtn?.pillBorder = .clear
+            shotToggleBtn?.pillBorderWidth = 0
         }
-        shotToggleBtn?.toolTip = dingcodeText(on ? "shot.on" : "shot.off")
+        setBtnTip(shotToggleBtn, dingcodeText(on ? "shot.on" : "shot.off"))
     }
 
     func refreshModeButtons() {
@@ -5222,10 +5317,10 @@ final class AnnotationView: NSView {
         for (btn, mode) in [(modeSelectBtn, 0), (modeArrowBtn, 1), (modeBoxBtn, 2),
                             (modeEllipseBtn, 3), (modeSpotBtn, 4), (modeTextBtn, 5)] {
             let on = drawMode == mode
-            btn?.layer?.backgroundColor = (on ? activeBlue : NSColor.white.withAlphaComponent(0.08)).cgColor
+            btn?.pillBg = on ? activeBlue : NSColor.white.withAlphaComponent(0.08)
             btn?.contentTintColor = on ? .white : NSColor.white.withAlphaComponent(0.86)
-            btn?.layer?.borderColor = (on ? NSColor.white.withAlphaComponent(0.55) : NSColor.clear).cgColor
-            btn?.layer?.borderWidth = on ? 1.2 : 0
+            btn?.pillBorder = on ? NSColor.white.withAlphaComponent(0.65) : .clear
+            btn?.pillBorderWidth = on ? 1.2 : 0
         }
         updateHintPill()
     }
@@ -5233,8 +5328,8 @@ final class AnnotationView: NSView {
     func refreshColorButtons() {
         for (name, dot) in colorBtns {
             let on = curColor == name
-            dot.layer?.borderColor = (on ? NSColor.white : NSColor.white.withAlphaComponent(0.35)).cgColor
-            dot.layer?.borderWidth = on ? 2.5 : 1.2
+            dot.pillBorder = on ? .white : NSColor.white.withAlphaComponent(0.35)
+            dot.pillBorderWidth = on ? 2.5 : 1.2
         }
     }
 
@@ -5242,8 +5337,10 @@ final class AnnotationView: NSView {
         let activeBlue = NSColor(calibratedRed: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)
         for (w, btn) in widthBtns {
             let on = curWidth == w
-            btn.layer?.backgroundColor = (on ? activeBlue : NSColor.white.withAlphaComponent(0.08)).cgColor
+            btn.pillBg = on ? activeBlue : NSColor.white.withAlphaComponent(0.08)
             btn.contentTintColor = on ? .white : NSColor.white.withAlphaComponent(0.75)
+            btn.pillBorder = on ? NSColor.white.withAlphaComponent(0.65) : .clear
+            btn.pillBorderWidth = on ? 1.2 : 0
         }
     }
 
@@ -5254,15 +5351,15 @@ final class AnnotationView: NSView {
         refreshModeButtons()
     }
 
-    func colorDot(_ c: NSColor, frame: NSRect) -> NSButton {
-        let b = NSButton(title: "", target: nil, action: nil)
+    func colorDot(_ c: NSColor, frame: NSRect) -> ToolbarButton {
+        let b = ToolbarButton(title: "", target: nil, action: nil)
         b.frame = frame
         b.isBordered = false
-        b.wantsLayer = true
-        b.layer?.backgroundColor = c.cgColor
-        b.layer?.cornerRadius = 10
-        b.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
-        b.layer?.borderWidth = 1.2
+        b.pillRadius = frame.width / 2
+        b.pillBg = c
+        b.pillBorder = NSColor.white.withAlphaComponent(0.35)
+        b.pillBorderWidth = 1.2
+        bindHover(b)
         return b
     }
 
