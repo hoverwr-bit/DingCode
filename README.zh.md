@@ -3,8 +3,10 @@
 **在屏幕上点一下，精准告诉 Claude Code / Cursor / Codex 要改哪个界面元素——不再反复贴整屏截图烧 Token，防止 AI 顺手乱改无关代码，改坏支持一键退档。**
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://dingkit.dev">浏览器免装体验</a> · <a href="https://dingcode.dingkit.dev">官网与 Pro / Team</a> · <a href="https://youtu.be/j9uU4491WQ0">22 秒演示视频</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.2">v0.1.2</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://dingkit.dev">浏览器免装体验</a> · <a href="https://dingcode.dingkit.dev/beta">🎉 30 天全版本免费公测（Pro &amp; 团队版）</a> · <a href="https://dingcode.dingkit.dev/feedback">💬 提交反馈</a> · <a href="https://youtu.be/j9uU4491WQ0">22 秒演示视频</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.2">v0.1.2</a>
 </p>
+
+> **🎉 30 天全版本免费公测已开放（基础版 · Pro · 团队版 5 席位）** — 前往 **[dingcode.dingkit.dev/beta](https://dingcode.dingkit.dev/beta)** 填邮箱立领 **30 天 Pro** 或 **30 天 Team 团队版（5 个开发席位 + QA/PM 免费不限）** 离线体验密钥（无需绑卡、无需转发，到期自动回退免费社区版）。欢迎在 **[dingcode.dingkit.dev/feedback](https://dingcode.dingkit.dev/feedback)** 告诉我们任何 Bug 或想要的新功能！
 
 <p align="center">
   <a href="https://dingkit.dev">
