@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.hoverwr-bit/dingcode",
   "title": "DingCode",
-  "description": "Native macOS/Windows/Linux screen-pin overlay and zero-dependency Python stdlib stdio MCP server that hands exact UI coordinates, on-device OCR, and DOM selectors (~96 tokens) to Claude Code, Cursor, and Codex.",
+  "description": "Native screen-pin tool & zero-dep stdio MCP: send UI coords, local OCR & DOM (~96 tokens).",
   "version": "0.1.2",
   "repository": {
     "url": "https://github.com/hoverwr-bit/DingCode",
