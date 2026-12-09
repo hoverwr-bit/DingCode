@@ -1051,6 +1051,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+
     @objc func autoTestBegin() {
         begin()
         DispatchQueue.main.asyncAfter(deadline: .now() + 7.0) {
@@ -1397,7 +1398,8 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sessionGen += 1
         let gen = sessionGen
         shotURL = nil; shotCG = nil
-        captureThisSession = screenshotDefaultEnabled() || CommandLine.arguments.contains("--auto-test")
+        let teamServerCapture = canTeamSync() && syncChoice().mode == "server"
+        captureThisSession = screenshotDefaultEnabled() || teamServerCapture || CommandLine.arguments.contains("--auto-test")
         guidesEnabled = guidesDefaultEnabled()
         ocrItems = []; ocrDone = false; shotReady = false
         screenPermMissing = !CGPreflightScreenCaptureAccess()
@@ -1923,17 +1925,19 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func redactEnabled() -> Bool {
-        guard editionAllows("redact") else { return false }
+        let teamMode = canTeamSync() && syncChoice().mode == "server"
+        guard editionAllows("redact") || teamMode else { return false }
         switch dingcodeEnv("REDACT") {
         case "1": return true
         case "0": return false
         default:
             let path = (dingcodeHome() as NSString).appendingPathComponent("settings.json")
             if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                return (obj["redact"] as? Bool) == true
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let explicit = obj["redact"] as? Bool {
+                return explicit
             }
-            return false
+            return teamMode
         }
     }
 
@@ -2040,7 +2044,8 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func redactSession(_ view: AnnotationView) {
-        guard editionAllows("redact") else { return }
+        let teamMode = canTeamSync() && syncChoice().mode == "server"
+        guard editionAllows("redact") || teamMode else { return }
         let regs = redactPatterns()
         var rects: [CGRect] = []
         for item in ocrItems where redactString(item.text, regs: regs) != item.text {
@@ -2113,19 +2118,64 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return SyncChoice(mode: mode, share: share, hosts: hosts, token: token, project: safe.isEmpty ? "inbox" : safe)
     }
 
-    func reportToTeam(json: [String: Any], jsonData: Data, noteFile: URL, shotFile: URL?) {
-        guard editionAllows("sync") else { return }
+    func teamServerLicensed() -> Bool {
+        return false
+    }
+
+    func canTeamSync() -> Bool {
+        if editionAllows("sync") { return true }
         let choice = syncChoice()
+        return choice.mode == "server" && !choice.hosts.isEmpty && !choice.token.isEmpty && teamServerLicensed()
+    }
+
+    func markTeamLicenseState(_ licensed: Bool) {
+        let path = (dingcodeHome() as NSString).appendingPathComponent("settings.json")
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        obj["team_licensed"] = licensed
+        if licensed {
+            obj["team_verified_at"] = Int(Date().timeIntervalSince1970)
+        }
+        if let out = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
+    func reportToTeam(json: [String: Any], jsonData: Data, noteFile: URL, shotFile: URL?) {
+        guard canTeamSync() else { return }
+        let choice = syncChoice()
+        let pinCount = (json["pins"] as? [[String: Any]])?.count ?? 0
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            if choice.mode == "folder", !choice.share.isEmpty {
+            if choice.mode == "folder", !choice.share.isEmpty, editionAllows("sync") {
                 self.publishFolder(choice, json: json, jsonData: jsonData, noteFile: noteFile, shotFile: shotFile)
             }
             if choice.mode == "server" {
+                var lastErr = "服务器不可达"
+                var lastCode = 0
                 for host in choice.hosts {
-                    guard let shotName = self.postJson(host, data: jsonData, token: choice.token) else { continue }
-                    if let shotFile { self.postShot(host, name: shotName, file: shotFile, token: choice.token) }
-                    return
+                    let res = self.postJson(host, data: jsonData, token: choice.token)
+                    if res.status == 200 {
+                        if let shotFile, let shotName = res.shotName, !shotName.isEmpty {
+                            self.postShot(host, name: shotName, file: shotFile, token: choice.token)
+                        }
+                        self.markTeamLicenseState(true)
+                        DispatchQueue.main.async {
+                            self.showCompletionToast("✓ 已上报 \(pinCount) 颗钉到团队 · \(choice.project)")
+                        }
+                        return
+                    }
+                    lastCode = res.status
+                    lastErr = res.error ?? "HTTP \(res.status)"
+                }
+                if lastCode == 402 {
+                    self.markTeamLicenseState(false)
+                }
+                DispatchQueue.main.async {
+                    let msg = lastCode == 402
+                        ? "⚠ 团队授权无效或已过期（HTTP 402），已仅存本机"
+                        : "⚠ 团队上报失败（\(lastErr)），已仅存本机"
+                    self.showCompletionToast(msg)
                 }
             }
         }
@@ -2163,26 +2213,35 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch { }
     }
 
-    @discardableResult
-    func postJson(_ host: String, data: Data, token: String) -> String? {
-        guard let url = URL(string: host + "/api/note") else { return nil }
+    func postJson(_ host: String, data: Data, token: String) -> (status: Int, shotName: String?, error: String?) {
+        guard let url = URL(string: host + "/api/note") else { return (0, nil, "无效地址") }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        req.timeoutInterval = 6
+        req.timeoutInterval = 8
         req.httpBody = data
-        var shotName: String?
+        var out: (Int, String?, String?) = (0, nil, "请求超时")
         let sem = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { body, resp, _ in
+        URLSession.shared.dataTask(with: req) { body, resp, err in
             defer { sem.signal() }
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let obj = try? JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any],
-                  let name = obj["shot_name"] as? String else { return }
-            shotName = name
+            if let err {
+                out = (0, nil, err.localizedDescription)
+                return
+            }
+            guard let http = resp as? HTTPURLResponse else {
+                out = (0, nil, "无响应")
+                return
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any]
+            if http.statusCode == 200 {
+                out = (200, obj?["shot_name"] as? String, nil)
+            } else {
+                out = (http.statusCode, nil, (obj?["error"] as? String) ?? "HTTP \(http.statusCode)")
+            }
         }.resume()
         sem.wait()
-        return shotName
+        return out
     }
 
     func postShot(_ host: String, name: String, file: URL, token: String) {
@@ -2738,17 +2797,18 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let out = try? JSONSerialization.data(withJSONObject: note, options: [.prettyPrinted, .sortedKeys]) {
             try? out.write(to: url)
         }
-        guard editionAllows("sync") else { return }
+        guard canTeamSync() else { return }
         let choice = syncChoice()
         guard choice.mode == "server", let host = choice.hosts.first else { return }
         let project = choice.project
         let token = choice.token
+        let verifyFile = outputRoot.appendingPathComponent("shots").appendingPathComponent("verify-\(noteId)-\(pinId).png")
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.postPinStatus(host: host, token: token, project: project, noteId: noteId, pinId: pinId, status: status)
+            self?.postPinStatus(host: host, token: token, project: project, noteId: noteId, pinId: pinId, status: status, verificationFile: verifyFile)
         }
     }
 
-    func postPinStatus(host: String, token: String, project: String, noteId: String, pinId: String, status: String) {
+    func postPinStatus(host: String, token: String, project: String, noteId: String, pinId: String, status: String, verificationFile: URL? = nil) {
         let noteEnc = noteId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? noteId
         let pinEnc = pinId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? pinId
         guard let url = URL(string: host + "/api/pins/by-note/" + noteEnc + "/" + pinEnc + "/status"),
@@ -2762,6 +2822,20 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sem = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
         sem.wait()
+        if let vfile = verificationFile,
+           let png = try? Data(contentsOf: vfile),
+           let projEnc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let vurl = URL(string: host + "/api/pins/by-note/" + noteEnc + "/" + pinEnc + "/verification?project=" + projEnc) {
+            var vreq = URLRequest(url: vurl)
+            vreq.httpMethod = "POST"
+            vreq.setValue("image/png", forHTTPHeaderField: "Content-Type")
+            if !token.isEmpty { vreq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+            vreq.timeoutInterval = 15
+            vreq.httpBody = png
+            let sem2 = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: vreq) { _, _, _ in sem2.signal() }.resume()
+            sem2.wait()
+        }
     }
 
     func checklistText(_ note: [String: Any]) -> String {
@@ -3733,7 +3807,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? out.write(to: url)
         }
         autofixPins = pins
-        guard editionAllows("sync") else { return }
+        guard canTeamSync() else { return }
         let choice = syncChoice()
         guard choice.mode == "server", let host = choice.hosts.first else { return }
         let noteId = url.deletingPathExtension().lastPathComponent

@@ -26,5 +26,16 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>DingCode records a short note on this Mac and transcribes it locally.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.github.dingcode.mac.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>dingcode</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

@@ -24,8 +24,10 @@ def local_root():
 
 
 def sync_enabled():
-    """Shared folder / team server publishing needs the "sync" feature."""
+    """Shared folder / personal sync needs the "sync" feature (Pro or Team)."""
     return False
+
+
 
 
 def load_settings(path=None):

@@ -217,6 +217,80 @@ def call_handoff(arguments):
 
 
 
+def _team_sync_enabled(project=None):
+    if _feature_enabled("sync", project):
+        return True
+    try:
+        from core import sync as sync_lib
+        return sync_lib.team_server_licensed()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _prepare_team_batch_run(batch, folder, engine="", dispatch="manual"):
+    """Materialize a pulled Team Batch into ~/.dingcode/runs/<batch_id>/ with a pre-edit snapshot."""
+    bid = str(batch.get("id") or "").strip()
+    if not bid or not _SAFE_ID.match(bid):
+        return None
+    handoff_doc = batch.get("handoff") if isinstance(batch.get("handoff"), dict) else {}
+    if not handoff_doc:
+        handoff_doc = {
+            "schema": "dingcode-desktop-v1",
+            "tool": "dingcode",
+            "batch_id": bid,
+            "project": batch.get("project") or "inbox",
+            "pins": batch.get("pins") or [],
+        }
+    prompt_text = batch.get("prompt") or ""
+    folder_run = run_dir(bid)
+    os.makedirs(folder_run, exist_ok=True)
+    with open(os.path.join(folder_run, "prompt.md"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(prompt_text)
+    note_path = os.path.join(folder_run, "note.json")
+    with open(note_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(handoff_doc, ensure_ascii=False, indent=2) + "\n")
+    dest = round_dir(bid, 1)
+    meta = _safe_manual_snapshot(folder, dest)
+    has_snapshot = meta.get("kind") in ("git", "copy")
+    with open(os.path.join(dest, "diff.patch"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("")
+    pins = _build_manual_pins(handoff_doc, has_snapshot)
+    title = batch.get("title") or bid
+    line = (
+        f"团队批次 {title}（{len(pins)} 颗钉 · 已拍快照，可一键退档）"
+        if has_snapshot else f"团队批次 {title}（{len(pins)} 颗钉）"
+    )
+    body = {
+        "round": 1,
+        "folder": meta.get("folder") or folder or "",
+        "summary_line": line,
+        "summary_en": f"team batch {bid}",
+        "pins": pins,
+    }
+    body.update(summary_counts(pins))
+    _write_json(os.path.join(dest, "summary.json"), body)
+    if folder:
+        try:
+            record_baseline(folder)
+        except Exception:  # noqa: BLE001
+            pass
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    write_run_status(bid, {
+        "status": "running" if dispatch == "auto" else "manual",
+        "dispatch": dispatch,
+        "engine": engine or current_engine(),
+        "folder": folder or "",
+        "target": f"team:{batch.get('project') or 'inbox'}",
+        "note": note_path,
+        "round": 1,
+        "has_snapshot": has_snapshot,
+        "summary_line": line,
+        "error": "",
+        "finished": "" if dispatch == "auto" else now_iso,
+    })
+    return {"session": bid, "folder": folder or "", "dest": dest, "meta": meta, "has_snapshot": has_snapshot}
+
+
 def handle_rpc(msg):
     if not isinstance(msg, dict):
         return None
