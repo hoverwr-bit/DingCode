@@ -1,3 +1,4 @@
+<!-- mcp-name: io.github.hoverwr-bit/dingcode -->
 # DingCode
 
 **Click any UI bug on your screen to point Claude Code, Cursor & Codex at the exact element — stop pasting screenshots and stop AI from editing unrelated files.**

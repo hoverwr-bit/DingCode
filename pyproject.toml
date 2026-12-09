@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dingcode"
+version = "0.1.2"
+description = "Zero-dependency stdio MCP server and CLI for DingCode — hand AI coding agents exact UI coordinates, local OCR, and DOM selectors (~96 tokens)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "DingKit", email = "support@dingkit.dev" }]
+keywords = ["mcp", "claude-code", "cursor", "codex", "ai-coding", "ui-bugs", "devtools"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://dingkit.dev"
+Documentation = "https://dingcode.dingkit.dev"
+Repository = "https://github.com/hoverwr-bit/DingCode"
+Issues = "https://github.com/hoverwr-bit/DingCode/issues"
+
+[project.scripts]
+dingcode = "dingcode_cli._cli_entry:main"
+
+[tool.setuptools]
+packages = ["dingcode_cli", "dingcode_cli.core"]
+package-dir = { "dingcode_cli" = "tools/dingcode", "dingcode_cli.core" = "tools/dingcode/core" }
+include-package-data = false
+
+[tool.setuptools.package-data]
+dingcode_cli = ["VERSION"]
+
+[tool.setuptools.exclude-package-data]
+"*" = ["*test*", "docs/*", "macos/*", "windows/*", "linux/*", "web/*", "extension/*", "probes/*", "scripts/*", "i18n/*"]
