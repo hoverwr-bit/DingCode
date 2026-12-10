@@ -1184,6 +1184,13 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(langRoot)
 
         menu.addItem(.separator())
+        #if !APPSTORE
+        let fbItem = NSMenuItem(title: dingcodeText("menu.feedback"), action: #selector(openFeedback), keyEquivalent: "")
+        fbItem.target = self
+        fbItem.toolTip = "提交使用反馈、Bug 或新功能需求（零后台遥测，仅发送表单内容）。"
+        menu.addItem(fbItem)
+        #endif
+        menu.addItem(.separator())
         let quitItem = NSMenuItem(title: dingcodeText("menu.quit"), action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         quitItem.toolTip = "退出 DingCode 菜单栏常驻进程。"
@@ -1277,6 +1284,128 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         rebuildStatusBarMenu()
     }
+
+    #if !APPSTORE
+    private static let feedbackWebURL = "https://dingcode.dingkit.dev/feedback"
+    private static let feedbackAPIURL = "https://dingcode.dingkit.dev/api/feedback"
+
+    @objc func openFeedback() {
+        let ver = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let ed = "community"
+
+        let alert = NSAlert()
+        alert.messageText = dingcodeText("dlg.feedback.title")
+        alert.informativeText = "\(dingcodeText("dlg.feedback.prompt"))\n(\(ed) · macOS · v\(ver))"
+        alert.addButton(withTitle: dingcodeText("dlg.feedback.submit"))
+        alert.addButton(withTitle: dingcodeText("cancel"))
+        alert.addButton(withTitle: dingcodeText("dlg.feedback.web"))
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 222))
+
+        let catPop = NSPopUpButton(frame: NSRect(x: 0, y: 194, width: 440, height: 26), pullsDown: false)
+        let catCodes = ["feature", "bug", "ux", "team"]
+        catPop.addItems(withTitles: [
+            dingcodeText("dlg.feedback.cat_feature"),
+            dingcodeText("dlg.feedback.cat_bug"),
+            dingcodeText("dlg.feedback.cat_ux"),
+            dingcodeText("dlg.feedback.cat_team"),
+        ])
+        box.addSubview(catPop)
+
+        let titleField = NSTextField(frame: NSRect(x: 0, y: 162, width: 440, height: 24))
+        titleField.placeholderString = dingcodeText("dlg.feedback.title_ph")
+        box.addSubview(titleField)
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 36, width: 440, height: 118))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let detailView = NSTextView(frame: NSRect(x: 0, y: 0, width: 422, height: 114))
+        detailView.isRichText = false
+        detailView.font = .systemFont(ofSize: 13)
+        detailView.autoresizingMask = [.width]
+        scroll.documentView = detailView
+        box.addSubview(scroll)
+
+        let emailField = NSTextField(frame: NSRect(x: 0, y: 4, width: 440, height: 24))
+        emailField.placeholderString = dingcodeText("dlg.feedback.email_ph")
+        box.addSubview(emailField)
+
+        alert.accessoryView = box
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = titleField
+        let resp = alert.runModal()
+
+        if resp == .alertThirdButtonReturn {
+            var comps = URLComponents(string: Self.feedbackWebURL)
+            comps?.queryItems = [
+                URLQueryItem(name: "v", value: ver),
+                URLQueryItem(name: "os", value: "macos"),
+                URLQueryItem(name: "ed", value: ed),
+                URLQueryItem(name: "src", value: "macos-app"),
+            ]
+            if let u = comps?.url ?? URL(string: Self.feedbackWebURL) {
+                NSWorkspace.shared.open(u)
+            }
+            return
+        }
+        guard resp == .alertFirstButtonReturn else { return }
+
+        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = detailView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = emailField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let idx = max(0, min(catCodes.count - 1, catPop.indexOfSelectedItem))
+        let category = catCodes[idx]
+
+        if title.count < 2 && detail.count < 4 {
+            let warn = NSAlert()
+            warn.messageText = dingcodeText("dlg.feedback.title")
+            warn.informativeText = dingcodeText("dlg.feedback.empty")
+            warn.addButton(withTitle: dingcodeText("dlg.ok"))
+            NSApp.activate(ignoringOtherApps: true)
+            warn.runModal()
+            return
+        }
+
+        let endpoint = dingcodeEnv("FEEDBACK_API_URL") ?? Self.feedbackAPIURL
+        guard let url = URL(string: endpoint) else { return }
+        let bodyObj: [String: Any] = [
+            "category": category,
+            "title": title,
+            "detail": detail,
+            "email": email,
+            "app_version": ver,
+            "os": "macos",
+            "edition": ed,
+            "source": "macos-app",
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj) else { return }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("DingCode-mac/\(ver)", forHTTPHeaderField: "User-Agent")
+        req.httpBody = bodyData
+
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                let resAlert = NSAlert()
+                resAlert.addButton(withTitle: dingcodeText("dlg.ok"))
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let obj = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+                if err == nil, code == 200, (obj?["ok"] as? Bool) == true {
+                    let fid = (obj?["id"] as? String) ?? ""
+                    resAlert.messageText = dingcodeText("dlg.feedback.ok")
+                    resAlert.informativeText = fid.isEmpty ? "感谢你的反馈！ / Thank you!" : "编号 / ID: \(fid)\n感谢你的反馈，我们会直接在工作台整理跟进！"
+                } else {
+                    let msg = err?.localizedDescription ?? (obj?["error"] as? String) ?? "HTTP \(code)"
+                    resAlert.messageText = dingcodeText("dlg.feedback.fail")
+                    resAlert.informativeText = "\(msg)\n\n(\(Self.feedbackWebURL))"
+                }
+                resAlert.runModal()
+            }
+        }.resume()
+    }
+    #endif
 
 
     func statusIcon(_ state: String = "idle") -> NSImage? {

@@ -294,6 +294,7 @@ internal class Controller
         var langVi = new WF.ToolStripMenuItem("Tiếng Việt", null, (s, e) => UiText.SetLangPreference("vi"));
         langRoot.DropDownItems.AddRange(new WF.ToolStripItem[] { langAuto, langZh, langEn, langVi });
         menu.Items.Add(langRoot);
+        var feedbackItem = menu.Items.Add(UiText.T("menu.feedback"), null, (s, e) => ShowFeedbackDialog());
         menu.Items.Add(new WF.ToolStripSeparator());
         var quitItem = menu.Items.Add(UiText.T("menu.quit"), null, (s, e) => { Tray.Visible = false; Application.Current.Shutdown(); });
         menu.Opening += (s, e) =>
@@ -308,6 +309,7 @@ internal class Controller
             langEn.Checked = lp == "en";
             langVi.Checked = lp == "vi";
             quitItem.Text = UiText.T("menu.quit");
+            feedbackItem.Text = UiText.T("menu.feedback");
         };
         Tray = new WF.NotifyIcon { Icon = icon, Text = "DingCode", Visible = true, ContextMenuStrip = menu };
         Tray.DoubleClick += (s, e) => Toggle();
@@ -349,6 +351,117 @@ internal class Controller
             File.WriteAllText(path, obj.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
+    }
+
+    const string FeedbackWebUrl = "https://dingcode.dingkit.dev/feedback";
+    const string FeedbackApiUrl = "https://dingcode.dingkit.dev/api/feedback";
+
+    static void OpenExternalUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    static string CurrentVersion()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "VERSION");
+            if (File.Exists(path))
+            {
+                var v = File.ReadAllText(path).Trim();
+                if (!string.IsNullOrEmpty(v)) return v;
+            }
+        }
+        catch { }
+        return "0.1.3";
+    }
+
+    void ShowFeedbackDialog()
+    {
+        var ed = "community";
+        var ver = CurrentVersion();
+        using var form = new WF.Form
+        {
+            Text = UiText.T("dlg.feedback.title"),
+            Width = 520,
+            Height = 365,
+            FormBorderStyle = WF.FormBorderStyle.FixedDialog,
+            StartPosition = WF.FormStartPosition.CenterScreen,
+            MaximizeBox = false,
+            MinimizeBox = false,
+        };
+        var notice = new WF.Label { Left = 16, Top = 12, Width = 472, Height = 34, Text = UiText.T("dlg.feedback.prompt") + " (" + ed + " · Windows · v" + ver + ")" };
+        var catBox = new WF.ComboBox { Left = 16, Top = 50, Width = 472, DropDownStyle = WF.ComboBoxStyle.DropDownList };
+        catBox.Items.AddRange(new object[]
+        {
+            UiText.T("dlg.feedback.cat_feature"),
+            UiText.T("dlg.feedback.cat_bug"),
+            UiText.T("dlg.feedback.cat_ux"),
+            UiText.T("dlg.feedback.cat_team"),
+        });
+        catBox.SelectedIndex = 0;
+        var titleBox = new WF.TextBox { Left = 16, Top = 82, Width = 472, PlaceholderText = UiText.T("dlg.feedback.title_ph") };
+        var detailBox = new WF.TextBox { Left = 16, Top = 114, Width = 472, Height = 124, Multiline = true, ScrollBars = WF.ScrollBars.Vertical, AcceptsReturn = true, PlaceholderText = UiText.T("dlg.feedback.detail_ph") };
+        var emailBox = new WF.TextBox { Left = 16, Top = 246, Width = 472, PlaceholderText = UiText.T("dlg.feedback.email_ph") };
+        var webBtn = new WF.Button { Text = UiText.T("dlg.feedback.web"), Left = 16, Top = 282, Width = 120 };
+        webBtn.Click += (s, e) => OpenExternalUrl(FeedbackWebUrl + "?v=" + Uri.EscapeDataString(ver) + "&os=windows&ed=" + Uri.EscapeDataString(ed) + "&src=windows-app");
+        var submitBtn = new WF.Button { Text = UiText.T("dlg.feedback.submit"), Left = 286, Top = 282, Width = 106, DialogResult = WF.DialogResult.OK };
+        var cancelBtn = new WF.Button { Text = UiText.T("cancel"), Left = 398, Top = 282, Width = 90, DialogResult = WF.DialogResult.Cancel };
+        form.Controls.AddRange(new WF.Control[] { notice, catBox, titleBox, detailBox, emailBox, webBtn, submitBtn, cancelBtn });
+        form.CancelButton = cancelBtn;
+        if (form.ShowDialog() != WF.DialogResult.OK) return;
+
+        var title = titleBox.Text?.Trim() ?? "";
+        var detail = detailBox.Text?.Trim() ?? "";
+        var email = emailBox.Text?.Trim() ?? "";
+        if (title.Length < 2 && detail.Length < 4)
+        {
+            WF.MessageBox.Show(UiText.T("dlg.feedback.empty"), UiText.T("dlg.feedback.title"));
+            return;
+        }
+        var cats = new[] { "feature", "bug", "ux", "team" };
+        var cat = catBox.SelectedIndex >= 0 && catBox.SelectedIndex < cats.Length ? cats[catBox.SelectedIndex] : "feature";
+        _ = SubmitFeedbackAsync(cat, title, detail, email, ed, ver);
+    }
+
+    async Task SubmitFeedbackAsync(string category, string title, string detail, string email, string edition, string version)
+    {
+        try
+        {
+            var endpoint = DingPaths.Env("FEEDBACK_API_URL");
+            if (string.IsNullOrEmpty(endpoint)) endpoint = FeedbackApiUrl;
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("DingCode-win/" + version);
+            var payload = new JsonObject
+            {
+                ["category"] = category,
+                ["title"] = title,
+                ["detail"] = detail,
+                ["email"] = email,
+                ["edition"] = edition,
+                ["os"] = "windows",
+                ["app_version"] = version,
+                ["source"] = "windows-app",
+            };
+            using var content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync(endpoint, content);
+            var body = await resp.Content.ReadAsStringAsync();
+            var obj = JsonNode.Parse(body) as JsonObject;
+            if (resp.IsSuccessStatusCode && obj?["ok"]?.GetValue<bool>() == true)
+            {
+                var id = obj?["id"]?.GetValue<string>() ?? "";
+                WF.MessageBox.Show("ID: " + id + "\n感谢你的反馈！ / Thank you!", UiText.T("dlg.feedback.ok"));
+            }
+            else
+            {
+                var err = obj?["error"]?.GetValue<string>() ?? ("HTTP " + (int)resp.StatusCode);
+                WF.MessageBox.Show(err, UiText.T("dlg.feedback.fail"));
+            }
+        }
+        catch (Exception ex)
+        {
+            WF.MessageBox.Show(ex.Message, UiText.T("dlg.feedback.fail"));
+        }
     }
 
 

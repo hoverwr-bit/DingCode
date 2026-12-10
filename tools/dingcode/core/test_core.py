@@ -108,7 +108,7 @@ class FolderSyncTests(unittest.TestCase):
 class LanguageTests(unittest.TestCase):
     def test_catalog_has_three_languages_and_update_stays_offline(self):
         from core.i18n import catalog
-        self.assertEqual(current_version(), "0.1.2")
+        self.assertEqual(current_version(), "0.1.3")
         old = os.environ.pop("DINGAI_UPDATE", None)
         lang = os.environ.get("DINGAI_LANG")
         os.environ["DINGAI_LANG"] = "vi"
