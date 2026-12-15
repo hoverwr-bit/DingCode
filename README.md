@@ -4,7 +4,7 @@
 **Click any UI bug on your screen to point Claude Code, Cursor & Codex at the exact element — stop pasting screenshots and stop AI from editing unrelated files.**
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh.md">简体中文</a> · <a href="https://dingkit.dev">Try in Browser</a> · <a href="https://dingcode.dingkit.dev/beta">🎉 30-Day Free Open Beta (Pro &amp; Team)</a> · <a href="https://dingcode.dingkit.dev/feedback">💬 Send Feedback</a> · <a href="https://youtu.be/j9uU4491WQ0">22s Video</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.3">v0.1.3</a>
+  <strong>English</strong> · <a href="README.zh.md">简体中文</a> · <a href="https://apps.apple.com/app/id6840673994"> Mac App Store</a> · <a href="https://dingkit.dev">Try in Browser</a> · <a href="https://dingcode.dingkit.dev/beta">🎉 30-Day Free Open Beta (Pro &amp; Team)</a> · <a href="https://dingcode.dingkit.dev/feedback">💬 Send Feedback</a> · <a href="https://youtu.be/j9uU4491WQ0">22s Video</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.3">v0.1.3</a>
 </p>
 
 > **🎉 30-Day Free Open Beta Now Open (Community · Pro · Team 5-Seat)** — Claim an instant 30-day offline **Pro** or **Team (5 builder seats + unlimited free QA/PM reporters)** license at **[dingcode.dingkit.dev/beta](https://dingcode.dingkit.dev/beta)** (email only, no credit card, reverts cleanly to MIT Community after 30 days). Tried it? Tell us what works or what's missing at **[dingcode.dingkit.dev/feedback](https://dingcode.dingkit.dev/feedback)**!
@@ -32,6 +32,7 @@ Native **885 KB** Swift + AppKit app on macOS (Apple-notarized), native WPF on W
 brew install --cask hoverwr-bit/tap/dingcode
 ```
 
+- Install from the **Mac App Store** (174 regions): **[apps.apple.com/app/id6840673994](https://apps.apple.com/app/id6840673994)**
 - Try the **browser sandbox** (no install): **[dingkit.dev](https://dingkit.dev)**
 - Download **macOS / Windows / CLI & Team**: **[dingcode.dingkit.dev/download](https://dingcode.dingkit.dev/download)**
 - Watch the **22-second demo**: **[YouTube](https://youtu.be/j9uU4491WQ0)**
