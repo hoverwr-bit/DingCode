@@ -1,28 +1,32 @@
 <!-- mcp-name: io.github.hoverwr-bit/dingcode -->
 # DingCode
 
-**Click any UI bug on your screen to point Claude Code, Cursor & Codex at the exact element — stop pasting screenshots and stop AI from editing unrelated files.**
+**Claude Code kept rewriting 3 unrelated files when I pasted UI screenshots — so I built a 1-click red pin that locks any AI coding agent to 1 exact element (a 2-line surgical diff).**
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh.md">简体中文</a> · <a href="https://apps.apple.com/app/id6840673994"> Mac App Store</a> · <a href="https://dingkit.dev">Try in Browser</a> · <a href="https://dingcode.dingkit.dev/beta">🎉 30-Day Free Open Beta (Pro &amp; Team)</a> · <a href="https://dingcode.dingkit.dev/feedback">💬 Send Feedback</a> · <a href="https://youtu.be/j9uU4491WQ0">22s Video</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.3">v0.1.3</a>
+  <strong>English</strong> · <a href="README.zh.md">简体中文</a> · <a href="https://apps.apple.com/app/id6840673994"> Mac App Store</a> · <a href="https://dingkit.dev">Interactive Sandbox</a> · <a href="https://dingcode.dingkit.dev/beta">30-Day Free Pro/Team Beta</a> · <a href="https://youtu.be/j9uU4491WQ0">22s Video</a> · <a href="https://github.com/hoverwr-bit/DingCode/releases/tag/v0.1.3">v0.1.3</a>
 </p>
 
-> **🎉 30-Day Free Open Beta Now Open (Community · Pro · Team 5-Seat)** — Claim an instant 30-day offline **Pro** or **Team (5 builder seats + unlimited free QA/PM reporters)** license at **[dingcode.dingkit.dev/beta](https://dingcode.dingkit.dev/beta)** (email only, no credit card, reverts cleanly to MIT Community after 30 days). Tried it? Tell us what works or what's missing at **[dingcode.dingkit.dev/feedback](https://dingcode.dingkit.dev/feedback)**!
+<p align="center">
+  <img src="docs/before-after-pin.png" alt="Before vs. After: Pasting a full-screen screenshot causes AI to edit 3 unrelated files (+84/-61) vs. DingCode 1-click red pin locking AI to 1 DOM node (+2/-2 surgical diff)" width="760" />
+</p>
 
 <p align="center">
   <a href="https://dingkit.dev">
-    <img src="https://dingkit.dev/demo-dingcode.gif" alt="Click any UI bug on screen to send exact coordinates, local OCR, and DOM selector (~96 tokens) to Claude Code or Cursor without pasting screenshots" width="720" />
+    <img src="https://dingkit.dev/demo-dingcode.gif" alt="DingCode 22-second live demo: press Opt+Cmd+A, pin any UI bug, hand exact coordinates, local OCR, and DOM selector to Claude Code or Cursor" width="760" />
   </a>
 </p>
 
-Fixing UI bugs with AI coding agents usually breaks down in three annoying ways:
-1. **Typing spatial descriptions fails** (*"move the second button next to the search bar slightly down"*).
-2. **Pasting full-screen screenshots burns tokens** and bloats your context window every turn.
-3. **AI edits the wrong component or refactors unrelated files** because the exact target and scope weren't locked down.
+Fixing UI bugs with AI coding agents breaks down in three predictable ways:
+1. **AI edits unrelated components or refactors neighboring files** because the exact target and change scope were never locked down.
+2. **Typing spatial prose fails** (*"move the second button next to the search bar slightly down"*).
+3. **Pasting full-screen screenshots adds visual noise** and bloats context every turn (as a natural side effect of going structured-first, DingCode keeps screenshots OFF by default at ~96 tokens).
 
-**DingCode** fixes all three. Press `⌥⌘A` on macOS (`Ctrl+Alt+A` on Windows), click the exact broken element in any browser, Figma canvas, native desktop app, or internal ERP, type a one-line note, and hand your agent **exact pixel coordinates, nearby on-device OCR text, window/process metadata, DOM selector, and React/Vue/Svelte `file:line`** — with **screenshots OFF by default (~96 tokens)** and strict anti-refactor guardrails prepended automatically.
+**DingCode** locks the target first. Press `⌥⌘A` on macOS (`Ctrl+Alt+A` on Windows), click the exact broken element in **any browser, Figma canvas, native desktop app, or internal ERP**, type a 1-line note, and hand your agent **exact pixel coordinates, on-device OCR text, window metadata, DOM selector, and React/Vue/Svelte `file:line`** — wrapped with 5 strict anti-refactor guardrails.
 
-Native **885 KB** Swift + AppKit app on macOS (Apple-notarized), native WPF on Windows, Linux X11/Wayland, plus a zero-dependency Python stdio MCP server (`dingcode mcp`) for **Claude Code, Cursor, OpenAI Codex CLI, Gemini CLI, Windsurf, Antigravity, and Kimi CLI**.
+Native **885 KB** Apple-notarized Swift app on macOS, native WPF on Windows, Linux X11/Wayland, plus a zero-dependency Python stdio MCP server (`uvx dingcode mcp`) for **Claude Code, Cursor, OpenAI Codex CLI, Gemini CLI, Windsurf, and Antigravity**.
+
+> **30-Day Free Open Beta**: Claim an instant 30-day offline **Pro** or **Team (5 builder seats + unlimited free QA/PM reporters)** license at **[dingcode.dingkit.dev/beta](https://dingcode.dingkit.dev/beta)** (email only, no card, reverts cleanly to MIT Community).
 
 ---
 
@@ -75,12 +79,14 @@ Use instant clipboard paste with any tool, or connect the built-in **pure Python
 {
   "mcpServers": {
     "dingcode": {
-      "command": "python3",
-      "args": ["/path/to/tools/dingcode/dingcode", "mcp"]
+      "command": "uvx",
+      "args": ["dingcode", "mcp"]
     }
   }
 }
 ```
+
+*(Prefer running straight from source? Replace `"command": "uvx"` with `"python3"` and `"args": ["/path/to/tools/dingcode/dingcode", "mcp"]`.)*
 
 - **Community MCP tools**: `dingcode_handoff`, `dingcode_list_pins`, `dingcode_mark_fixed`
 - **Pro / Team MCP tools**: `dingcode_scope_check`, `dingcode_reject`, `dingcode_team_inbox`, `dingcode_team_batch_pull`, `dingcode_team_batch_done`
