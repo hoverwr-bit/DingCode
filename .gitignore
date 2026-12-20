@@ -22,4 +22,5 @@ xcuserdata/
 DerivedData/
 *.xcarchive
 /dist/
+*.egg-info/
 .wrangler/
