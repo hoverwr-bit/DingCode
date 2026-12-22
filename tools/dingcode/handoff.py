@@ -130,9 +130,73 @@ def prompt_for(note_text, rules=None):
     return (rules if rules is not None else load_rules()).strip() + "\n\n" + PROMPT_LEAD + "\n\n" + annotation_block(body)
 
 
-def read_note(path):
+_MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
+_MAX_NOTE_BYTES = 2 * 1024 * 1024
+_MAX_VERIFY_BYTES = 10 * 1024 * 1024
+_SENSITIVE_SEGMENTS = {".ssh", ".gnupg", ".aws", ".kube"}
+_SENSITIVE_PREFIXES = ("/etc/", "/private/etc/", "/var/db/", "/private/var/db/", "/system/")
+_SENSITIVE_BASENAMES = {"secrets.json", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
+_SENSITIVE_SUBPATHS = ("/.config/gh/",)
+
+
+def _is_sensitive_path(real_path):
+    low = real_path.replace("\\", "/").lower()
+    for prefix in _SENSITIVE_PREFIXES:
+        if low.startswith(prefix) or low == prefix.rstrip("/"):
+            return True
+    for sub in _SENSITIVE_SUBPATHS:
+        if sub in low:
+            return True
+    parts = [p for p in low.split("/") if p]
+    for seg in parts:
+        if seg in _SENSITIVE_SEGMENTS:
+            return True
+    base = parts[-1] if parts else ""
+    if base in _SENSITIVE_BASENAMES or base == ".env" or base.startswith(".env.") or base.endswith((".key", ".pem")):
+        return True
+    return False
+
+
+def _path_within(real_target, real_root):
+    try:
+        return os.path.commonpath([real_target, real_root]) == real_root
+    except ValueError:
+        return False
+
+
+def _validate_local_file(path, *, max_bytes, restrict_to_roots=True):
+    raw = str(path or "").strip()
+    if not raw:
+        raise ValueError("path is required")
+    expanded = os.path.expanduser(raw)
+    if os.path.islink(expanded):
+        raise ValueError("symlinks are not permitted")
+    real_target = os.path.realpath(expanded)
+    if _is_sensitive_path(real_target):
+        raise ValueError("access to sensitive path is denied")
+    if restrict_to_roots:
+        from core.paths import data_home
+        from core.sync import load_settings
+        allowed_roots = [os.path.realpath(data_home()), os.path.realpath(os.getcwd())]
+        proj = project_dir()
+        if proj:
+            allowed_roots.append(os.path.realpath(proj))
+        share_dir = (load_settings().get("share_dir") or "").strip()
+        if share_dir:
+            allowed_roots.append(os.path.realpath(share_dir))
+        if not any(_path_within(real_target, root) for root in allowed_roots):
+            raise ValueError("path must reside inside DingCode data home, share dir, or current workspace")
+    if not os.path.isfile(real_target):
+        raise ValueError("path is not a regular file")
+    if os.path.getsize(real_target) > max_bytes:
+        raise ValueError("file exceeds maximum allowed size")
+    return real_target
+
+
+def read_note(path, *, restrict_to_roots=False):
     if path:
-        with open(path, encoding="utf-8") as fh:
+        safe = _validate_local_file(path, max_bytes=_MAX_NOTE_BYTES, restrict_to_roots=restrict_to_roots)
+        with open(safe, encoding="utf-8") as fh:
             return fh.read()
     return sys.stdin.read()
 
@@ -195,9 +259,10 @@ def mark_fixed(arguments):
     path = arguments.get("verification_path") or ""
     if path:
         try:
-            with open(path, "rb") as fh:
+            safe_path = _validate_local_file(path, max_bytes=_MAX_VERIFY_BYTES, restrict_to_roots=True)
+            with open(safe_path, "rb") as fh:
                 blob = fh.read()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return {"ok": False, "error": "could not read verification screenshot: %s" % exc}
     cfg = load_settings()
     project = arguments.get("project") or cfg["project"]
@@ -208,7 +273,7 @@ def mark_fixed(arguments):
 def call_handoff(arguments):
     arguments = arguments or {}
     if arguments.get("note_path"):
-        note = read_note(arguments["note_path"])
+        note = read_note(arguments["note_path"], restrict_to_roots=True)
     else:
         note = arguments.get("note") or ""
     text = prompt_for(note)
@@ -310,24 +375,37 @@ def handle_rpc(msg):
         tools = [tool_schema(), list_tool_schema(), mark_tool_schema()]
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}
     if method == "tools/call":
-        params = msg.get("params") or {}
+        raw_params = msg.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "invalid params: expected object"}}
+        params = raw_params or {}
         name = params.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "invalid tool name"}}
         aliases = {
             "dingai_handoff": "dingcode_handoff",
             "dingai_list_pins": "dingcode_list_pins",
             "dingai_mark_fixed": "dingcode_mark_fixed",
         }
         name = aliases.get(name, name)
-        arguments = params.get("arguments") or {}
-        if name == "dingcode_handoff":
-            return {"jsonrpc": "2.0", "id": mid, "result": call_handoff(arguments)}
-        if name == "dingcode_list_pins":
-            result = list_agent_pins(arguments.get("project") or None)
-            return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}], "structured": result}}
-        if name == "dingcode_mark_fixed":
-            result = mark_fixed(arguments)
-            return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}], "structured": result}}
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}}
+        raw_args = params.get("arguments")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "invalid arguments: expected object"}}
+        arguments = raw_args or {}
+        try:
+            if name == "dingcode_handoff":
+                return {"jsonrpc": "2.0", "id": mid, "result": call_handoff(arguments)}
+            if name == "dingcode_list_pins":
+                result = list_agent_pins(arguments.get("project") or None)
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}], "structured": result}}
+            if name == "dingcode_mark_fixed":
+                result = mark_fixed(arguments)
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(result)}], "structured": result}}
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool"}}
+        except ValueError as exc:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": str(exc)}}
+        except Exception:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "internal server error"}}
     if mid is None:
         return None
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found"}}
@@ -336,26 +414,49 @@ def handle_rpc(msg):
 _NDJSON = [False]
 
 
+def _read_exact(stream, length):
+    buf = bytearray()
+    while len(buf) < length:
+        chunk = stream.read(length - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def read_message(stream):
     headers = {}
     while True:
-        line = stream.readline()
+        line = stream.readline(_MAX_MCP_MESSAGE_BYTES + 1)
         if not line:
             return None
+        if len(line) > _MAX_MCP_MESSAGE_BYTES:
+            raise ValueError("MCP message exceeds 16 MiB limit")
+        if not headers and not line.strip():
+            continue
         if not headers and line.lstrip().startswith(b"{"):
             _NDJSON[0] = True
             return json.loads(line.decode("utf-8"))
         if line in (b"\r\n", b"\n"):
             break
-        decoded = line.decode("utf-8", "replace")
+        decoded = line.decode("utf-8")
         if ":" not in decoded:
-            continue
+            raise ValueError("Malformed MCP header")
         key, value = decoded.split(":", 1)
         headers[key.strip().lower()] = value.strip()
-    length = int(headers.get("content-length") or "0")
-    body = stream.read(length)
-    if not body:
-        return None
+    if "content-length" not in headers:
+        _NDJSON[0] = False
+        raise ValueError("Missing Content-Length header")
+    length = int(headers["content-length"])
+    if length <= 0 or length > _MAX_MCP_MESSAGE_BYTES:
+        _NDJSON[0] = False
+        raise ValueError("Content-Length out of bounds")
+    _NDJSON[0] = False
+    body = _read_exact(stream, length)
+    if len(body) < length:
+        if not body:
+            return None
+        raise ValueError("Truncated MCP message body")
     return json.loads(body.decode("utf-8"))
 
 
@@ -371,7 +472,11 @@ def write_message(obj, stream):
 
 def serve_mcp(stdin, stdout):
     while True:
-        msg = read_message(stdin)
+        try:
+            msg = read_message(stdin)
+        except (UnicodeDecodeError, ValueError) as exc:
+            write_message({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error: %s" % exc}}, stdout)
+            return
         if msg is None:
             return
         reply = handle_rpc(msg)

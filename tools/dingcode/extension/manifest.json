@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "Pins on any page, with DOM anchors, talking to the DingCode desktop app on this computer.",
   "permissions": ["scripting"],
-  "host_permissions": ["http://127.0.0.1:8763/*", "<all_urls>"],
+  "host_permissions": ["http://127.0.0.1:8763/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     {

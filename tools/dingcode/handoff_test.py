@@ -164,8 +164,82 @@ class HandoffTests(unittest.TestCase):
                 data = json.loads(buf.getvalue())
                 self.assertEqual(data["edition"], "community")
 
+    def test_security_rejects_arbitrary_note_and_verification_paths(self):
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.dict(os.environ, {"DINGCODE_HOME": home}, clear=False):
+                # 1. Sensitive system path via note_path
+                r1 = handoff.handle_rpc({
+                    "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                    "params": {"name": "dingcode_handoff", "arguments": {"note_path": "/etc/passwd"}},
+                })
+                self.assertIn("error", r1)
+                self.assertEqual(r1["error"]["code"], -32602)
 
+                # 2. Arbitrary file via verification_path
+                marked = handoff.mark_fixed({
+                    "note_id": "n1", "pin_id": "1", "verification_path": "/etc/passwd",
+                })
+                self.assertFalse(marked["ok"])
+                self.assertIn("denied", marked["error"].lower())
 
+                # 3. Symlink rejected even inside data_home
+                outside = os.path.join(tempfile.gettempdir(), "dingcode-outside-target.txt")
+                with open(outside, "w", encoding="utf-8") as fh:
+                    fh.write("secret")
+                link_path = os.path.join(home, "evil-link.json")
+                try:
+                    os.symlink(outside, link_path)
+                    r2 = handoff.handle_rpc({
+                        "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                        "params": {"name": "dingcode_handoff", "arguments": {"note_path": link_path}},
+                    })
+                    self.assertIn("error", r2)
+                finally:
+                    for p in (link_path, outside):
+                        if os.path.lexists(p):
+                            os.unlink(p)
+
+    def test_security_sync_blocks_path_traversal(self):
+        import core.sync as sync
+        with tempfile.TemporaryDirectory() as root:
+            res = sync.publish_folder(root, {
+                "file": "../../evil-note",
+                "project": "../escape-proj",
+                "screenshot": "../../shot.png",
+                "pins": [{"id": "../p1", "x_px": 1, "y_px": 2, "note": "hi"}],
+            }, b"\x89PNG\r\n")
+            self.assertNotIn("..", res["project"])
+            self.assertNotIn("..", res["note_id"])
+            self.assertFalse(os.path.exists(os.path.join(root, "evil-note.json")))
+            updated = sync.folder_set_status(root, "../escape-proj", "../../evil-note", "../p1", "ai-fixed", b"\x89PNG", "ok")
+            self.assertIsNotNone(updated)
+            self.assertNotIn("..", updated["verification"])
+
+    def test_mcp_hardening_bad_params_mixed_frames_and_size_limit(self):
+        # Non-dict params should return -32602 instead of crashing
+        bad = handoff.handle_rpc({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": []})
+        self.assertEqual(bad["error"]["code"], -32602)
+
+        # Oversized Content-Length rejected cleanly
+        huge = io.BytesIO(b"Content-Length: 999999999\r\n\r\n{}")
+        out = io.BytesIO()
+        handoff.serve_mcp(huge, out)
+        self.assertIn(b"-32700", out.getvalue())
+
+        # Mixed NDJSON followed by Content-Length frame both work without permanent lock-in
+        cl_body = b'{"jsonrpc":"2.0","id":22,"method":"ping"}'
+        mixed = io.BytesIO(
+            b'{"jsonrpc":"2.0","id":21,"method":"ping"}\n'
+            + ("Content-Length: %d\r\n\r\n" % len(cl_body)).encode("ascii")
+            + cl_body
+        )
+        out2 = io.BytesIO()
+        handoff._NDJSON[0] = False
+        handoff.serve_mcp(mixed, out2)
+        raw = out2.getvalue()
+        self.assertIn(b'"id": 21', raw)
+        self.assertIn(b'Content-Length:', raw)
+        self.assertIn(b'"id": 22', raw)
 
 
 if __name__ == "__main__":

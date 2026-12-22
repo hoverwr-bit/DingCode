@@ -22,9 +22,9 @@ def data_home():
         return override
     new = Path.home() / "DingCode"
     old = Path.home() / "DingAI"
-    if new.exists():
+    if new.exists() and not os.path.islink(new):
         return str(new)
-    if old.exists():
+    if old.exists() and not os.path.islink(old) and not os.path.islink(new):
         try:
             old.rename(new)
             return str(new)

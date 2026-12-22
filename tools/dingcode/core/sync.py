@@ -8,6 +8,7 @@ settings fall back to the local store.
 
 import json
 import os
+import re
 from pathlib import Path
 
 from core.paths import data_home, env
@@ -58,26 +59,58 @@ def _atomic_write(path, text):
     os.replace(tmp, path)
 
 
+_DANGEROUS_SEG_RE = re.compile(r'[/\\\x00-\x1f<>:"|?*]+')
+
+
+def _safe_segment(value, fallback="item"):
+    text = _DANGEROUS_SEG_RE.sub("-", str(value or "").strip())
+    while ".." in text:
+        text = text.replace("..", "-")
+    text = text.strip(" .")
+    return text or fallback
+
+
+def _assert_within(target, base):
+    base_path = Path(base)
+    if base_path.is_symlink():
+        raise ValueError("Symlink store root is not allowed")
+    real_base = os.path.realpath(str(base_path))
+    target_path = Path(target)
+    if target_path.is_symlink():
+        raise ValueError("Symlink target is not allowed")
+    real_target = os.path.realpath(str(target_path))
+    try:
+        if os.path.commonpath([real_target, real_base]) != real_base:
+            raise ValueError("Path escapes DingCode store boundary")
+    except ValueError:
+        raise ValueError("Path escapes DingCode store boundary")
+    return Path(real_target)
+
+
 def _pin_name(note_id, pin_id):
-    safe = str(note_id).replace("/", "-")
-    return "%s--%s.json" % (safe, pin_id)
+    return "%s--%s.json" % (_safe_segment(note_id, "note"), _safe_segment(pin_id, "pin"))
 
 
 def safe_project(name):
-    text = str(name or "inbox").replace("\\", "-").replace("/", "-").strip(" .")
-    return text or "inbox"
+    return _safe_segment(name, "inbox")
 
 
 def publish_folder(root, note, png_bytes=None):
     note = normalize_note(note)
     project = safe_project(note["project"])
     note["project"] = project
-    note_id = note.get("file") or note.get("id") or "note"
-    base = Path(root) / "projects" / project
-    _atomic_write(base / "notes" / (str(note_id) + ".json"), json.dumps(note, ensure_ascii=False, indent=2))
+    note_id = _safe_segment(note.get("file") or note.get("id") or "note", "note")
+    note["file"] = note_id
+    projects_root = Path(root) / "projects"
+    base = _assert_within(projects_root / project, projects_root)
     shot = note.get("screenshot") or ""
+    if shot:
+        shot = _safe_segment(os.path.basename(shot), "shot.png")
+        note["screenshot"] = shot
+    note_dest = _assert_within(base / "notes" / (note_id + ".json"), base)
+    _atomic_write(note_dest, json.dumps(note, ensure_ascii=False, indent=2))
     if png_bytes and shot:
-        dest = base / "shots" / os.path.basename(shot)
+        dest = _assert_within(base / "shots" / shot, base)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(dest.suffix + ".tmp")
         tmp.write_bytes(png_bytes)
@@ -89,7 +122,8 @@ def publish_folder(root, note, png_bytes=None):
         row["project"] = project
         row["screenshot"] = shot
         name = _pin_name(note_id, pin.get("id"))
-        _atomic_write(base / "pins" / name, json.dumps(row, ensure_ascii=False, indent=2))
+        pin_dest = _assert_within(base / "pins" / name, base)
+        _atomic_write(pin_dest, json.dumps(row, ensure_ascii=False, indent=2))
         pins.append(name)
     return {"project": project, "note_id": note_id, "pins": pins}
 
@@ -97,12 +131,12 @@ def publish_folder(root, note, png_bytes=None):
 def list_folder_pins(root, project=None):
     base = Path(root) / "projects"
     rows = []
-    if not base.exists():
+    if not base.exists() or base.is_symlink():
         return rows
-    projects = [base / project] if project else [p for p in base.iterdir() if p.is_dir()]
+    projects = [_assert_within(base / safe_project(project), base)] if project else [p for p in base.iterdir() if p.is_dir() and not p.is_symlink()]
     for proj in projects:
         pin_dir = proj / "pins"
-        if not pin_dir.is_dir():
+        if not pin_dir.is_dir() or pin_dir.is_symlink():
             continue
         for path in sorted(pin_dir.glob("*.json")):
             try:
@@ -113,7 +147,12 @@ def list_folder_pins(root, project=None):
 
 
 def folder_set_status(root, project, note_id, pin_id, status, verification=None, comment=None, actor="agent"):
-    path = Path(root) / "projects" / project / "pins" / _pin_name(note_id, pin_id)
+    safe_proj = safe_project(project)
+    safe_nid = _safe_segment(note_id, "note")
+    safe_pid = _safe_segment(pin_id, "pin")
+    projects_root = Path(root) / "projects"
+    base = _assert_within(projects_root / safe_proj, projects_root)
+    path = _assert_within(base / "pins" / _pin_name(safe_nid, safe_pid), base)
     if not path.exists():
         return None
     row = json.loads(path.read_text(encoding="utf-8"))
@@ -121,7 +160,7 @@ def folder_set_status(root, project, note_id, pin_id, status, verification=None,
     if comment:
         row.setdefault("comments", []).append({"author": actor, "body": comment})
     if verification:
-        dest = Path(root) / "projects" / project / "shots" / ("verify-%s-%s.png" % (note_id, pin_id))
+        dest = _assert_within(base / "shots" / ("verify-%s-%s.png" % (safe_nid, safe_pid)), base)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp")
         tmp.write_bytes(verification)
