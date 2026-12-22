@@ -122,7 +122,8 @@ class LanguageTests(unittest.TestCase):
             cat = catalog()
             for key in ("license.title", "license.community", "license.pro", "license.team",
                         "license.install", "license.invalid", "license.expired",
-                        "license.upgrade", "license.team_activation"):
+                        "license.upgrade", "license.team_activation",
+                        "menu.update", "dlg.update.copy_brew", "dlg.update.notes_title"):
                 self.assertIn(key, cat)
                 for code in ("zh", "en", "vi"):
                     self.assertTrue(cat[key].get(code), (key, code))
@@ -135,6 +136,55 @@ class LanguageTests(unittest.TestCase):
                 os.environ.pop("DINGAI_LANG", None)
             else:
                 os.environ["DINGAI_LANG"] = lang
+
+    def test_github_update_sanitizes_url_and_truncates_notes(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        long_notes = "Fix item\n" * 260
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({
+                    "tag_name": "v0.9.0",
+                    "body": long_notes,
+                    "html_url": "javascript:alert(1)",
+                    "published_at": "2026-12-22T01:02:03Z",
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        saved = {k: os.environ.get(k) for k in ("DINGCODE_UPDATE", "DINGCODE_UPDATE_URL", "DINGCODE_UPDATE_REPO")}
+        try:
+            os.environ.pop("DINGCODE_UPDATE", None)
+            os.environ["DINGCODE_UPDATE_REPO"] = "hoverwr-bit/DingCode"
+            os.environ["DINGCODE_UPDATE_URL"] = "http://127.0.0.1:%d/releases/latest" % srv.server_address[1]
+            res = check_update(force=True)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["checked"])
+            self.assertEqual(res["channel"], "github")
+            self.assertEqual(res["latest"], "0.9.0")
+            self.assertTrue(res["update"])
+            self.assertEqual(res["url"], "https://github.com/hoverwr-bit/DingCode/releases/latest")
+            self.assertTrue(res["notes_truncated"])
+            self.assertLessEqual(len(res["notes"]), 1210)
+            self.assertEqual(res["upgrade_cmd"], "brew upgrade --cask hoverwr-bit/tap/dingcode")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 

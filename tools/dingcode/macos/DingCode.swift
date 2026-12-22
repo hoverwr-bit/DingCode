@@ -1185,6 +1185,10 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         #if !APPSTORE
+        let updateMenuItem = NSMenuItem(title: dingcodeText("menu.update"), action: #selector(checkForUpdates), keyEquivalent: "")
+        updateMenuItem.target = self
+        updateMenuItem.toolTip = "手动检查是否有新版本及更新说明（零后台联网）。"
+        menu.addItem(updateMenuItem)
         let fbItem = NSMenuItem(title: dingcodeText("menu.feedback"), action: #selector(openFeedback), keyEquivalent: "")
         fbItem.target = self
         fbItem.toolTip = "提交使用反馈、Bug 或新功能需求（零后台遥测，仅发送表单内容）。"
@@ -1407,6 +1411,237 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     #endif
 
+
+    #if !APPSTORE
+    private static let communityReleasesAPI = "https://api.github.com/repos/hoverwr-bit/DingCode/releases/latest"
+    private static let communityDownloadURL = "https://github.com/hoverwr-bit/DingCode/releases/latest"
+    private static let brewUpgradeCmd = "brew upgrade --cask hoverwr-bit/tap/dingcode"
+    private static let allowedUpdateHosts: Set<String> = ["github.com", "dingcode.dingkit.dev", "dingkit.dev"]
+    private var isCheckingUpdates = false
+
+    private static func parseSemverParts(_ raw: String) -> [Int] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^[vV]+", with: "", options: .regularExpression)
+        let core = trimmed.split(separator: "-", maxSplits: 1).first.map(String.init) ?? trimmed
+        return core.split(separator: ".").map { Int($0) ?? 0 }
+    }
+
+    private static func isNewerSemver(_ latest: String, than current: String) -> Bool {
+        let a = parseSemverParts(latest)
+        let b = parseSemverParts(current)
+        let count = max(a.count, b.count)
+        if count == 0 { return false }
+        for i in 0..<count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
+
+    private static func safeUpdateURL(_ raw: String?, fallback: String) -> URL? {
+        if let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let u = URL(string: s),
+           u.scheme?.lowercased() == "https",
+           let host = u.host?.lowercased(),
+           allowedUpdateHosts.contains(host) {
+            return u
+        }
+        return URL(string: fallback)
+    }
+
+    private static func safeEndpointURL(_ raw: String) -> URL? {
+        guard let u = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = u.scheme?.lowercased(),
+              let host = u.host?.lowercased() else { return nil }
+        if scheme == "https" { return u }
+        if scheme == "http", host == "127.0.0.1" || host == "localhost" { return u }
+        return nil
+    }
+
+    private static func makeNotesAccessoryView(_ notes: String) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 150))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 404, height: 150))
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.minSize = NSSize(width: 0, height: 150)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: 404, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = true
+        tv.drawsBackground = true
+        tv.backgroundColor = NSColor.textBackgroundColor
+        tv.font = NSFont.systemFont(ofSize: 12)
+        tv.textContainerInset = NSSize(width: 8, height: 8)
+        let clean = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipped = clean.count > 1600 ? String(clean.prefix(1600)) + "\n…" : clean
+        tv.string = clipped.isEmpty ? dingcodeText("dlg.update.no_notes") : clipped
+        scroll.documentView = tv
+        return scroll
+    }
+
+    private func fetchGitHubNotes(tag: String, completion: @escaping (String, String) -> Void) {
+        let cleanTag = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^[vV]+", with: "", options: .regularExpression)
+        let validTag = cleanTag.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
+        let tagURLStr = (cleanTag.isEmpty || !validTag)
+            ? Self.communityReleasesAPI
+            : "https://api.github.com/repos/hoverwr-bit/DingCode/releases/tags/v\(cleanTag)"
+        guard let url = URL(string: tagURLStr) else {
+            completion("", "")
+            return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 5)
+        req.setValue("DingCode-mac", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            if let data,
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let body = (obj["body"] as? String) ?? ""
+                let pub = (obj["published_at"] as? String) ?? ""
+                completion(body, pub)
+                return
+            }
+            completion("", "")
+        }.resume()
+    }
+
+    private func presentUpdateResult(
+        current: String,
+        latest: String,
+        sha: String,
+        notes: String,
+        publishedAt: String,
+        downloadURL: URL?
+    ) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        let dateStr = publishedAt.count >= 10 ? String(publishedAt.prefix(10)) : ""
+        let isNew = Self.isNewerSemver(latest, than: current)
+        if isNew {
+            alert.messageText = "\(dingcodeText("dlg.update.new")) v\(latest)"
+            var msg = "v\(current) → v\(latest)"
+            if !dateStr.isEmpty { msg += "  (\(dateStr))" }
+            if !sha.isEmpty { msg += "\nSHA-256: \(sha)" }
+            msg += "\n\n\(dingcodeText("dlg.update.notes_title")):"
+            alert.informativeText = msg
+            alert.accessoryView = Self.makeNotesAccessoryView(notes)
+            alert.addButton(withTitle: dingcodeText("dlg.download"))
+            alert.addButton(withTitle: dingcodeText("dlg.update.copy_brew"))
+            alert.addButton(withTitle: dingcodeText("dlg.later"))
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn, let dl = downloadURL {
+                NSWorkspace.shared.open(dl)
+            } else if resp == .alertSecondButtonReturn {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(Self.brewUpgradeCmd, forType: .string)
+                let done = NSAlert()
+                done.messageText = dingcodeText("copied.toast")
+                done.informativeText = "\(dingcodeText("dlg.update.copied_brew"))\n\(Self.brewUpgradeCmd)"
+                done.addButton(withTitle: dingcodeText("dlg.ok"))
+                done.runModal()
+            }
+        } else {
+            alert.messageText = dingcodeText("dlg.update.latest")
+            var msg = "v\(current) (latest: v\(latest))"
+            if !dateStr.isEmpty { msg += "  ·  \(dateStr)" }
+            alert.informativeText = msg
+            if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                alert.accessoryView = Self.makeNotesAccessoryView(notes)
+            }
+            alert.addButton(withTitle: dingcodeText("dlg.ok"))
+            alert.runModal()
+        }
+    }
+
+    @objc func checkForUpdates() {
+        if isCheckingUpdates { return }
+        isCheckingUpdates = true
+        let current = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
+        let defaultEndpoint = Self.communityReleasesAPI
+        let defaultDownload = Self.communityDownloadURL
+        let acceptHeader = "application/vnd.github+json"
+        let fetchNotesFromGitHub = false
+        let overrideEndpoint = dingcodeEnv("UPDATE_URL")
+        let endpoint = overrideEndpoint ?? defaultEndpoint
+        guard let url = Self.safeEndpointURL(endpoint) else {
+            isCheckingUpdates = false
+            return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.setValue("DingCode-mac/\(current)", forHTTPHeaderField: "User-Agent")
+        req.setValue(acceptHeader, forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            guard let self else { return }
+            let finishError: (String) -> Void = { detail in
+                DispatchQueue.main.async {
+                    self.isCheckingUpdates = false
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = dingcodeText("dlg.update.fail")
+                    alert.informativeText = "\(detail)\n(v\(current))"
+                    alert.addButton(withTitle: dingcodeText("dlg.ok"))
+                    alert.runModal()
+                }
+            }
+            if let err {
+                finishError(err.localizedDescription)
+                return
+            }
+            guard let data,
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                finishError("Invalid release metadata")
+                return
+            }
+            let rawVer = (obj["version"] as? String) ?? (obj["tag_name"] as? String) ?? ""
+            let latest = rawVer.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "^[vV]+", with: "", options: .regularExpression)
+            if latest.isEmpty {
+                finishError("Missing version in release metadata")
+                return
+            }
+            let files = obj["files"] as? [String: Any]
+            let mac = files?["mac"] as? [String: Any]
+            let sha = (mac?["sha256"] as? String).map { String($0.prefix(16)) + "…" } ?? ""
+            let directNotes = (obj["notes"] as? String) ?? (obj["body"] as? String) ?? ""
+            let directPub = (obj["published_at"] as? String) ?? ""
+            let downloadURL = Self.safeUpdateURL(obj["html_url"] as? String, fallback: defaultDownload)
+
+            if directNotes.isEmpty && fetchNotesFromGitHub && overrideEndpoint == nil {
+                self.fetchGitHubNotes(tag: latest) { ghNotes, ghPub in
+                    DispatchQueue.main.async {
+                        self.isCheckingUpdates = false
+                        self.presentUpdateResult(
+                            current: current,
+                            latest: latest,
+                            sha: sha,
+                            notes: ghNotes,
+                            publishedAt: directPub.isEmpty ? ghPub : directPub,
+                            downloadURL: downloadURL
+                        )
+                    }
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self.isCheckingUpdates = false
+                    self.presentUpdateResult(
+                        current: current,
+                        latest: latest,
+                        sha: sha,
+                        notes: directNotes,
+                        publishedAt: directPub,
+                        downloadURL: downloadURL
+                    )
+                }
+            }
+        }.resume()
+    }
+    #endif
 
     func statusIcon(_ state: String = "idle") -> NSImage? {
         let symbol: String
@@ -2346,6 +2581,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let url = URL(string: host + "/api/note") else { return (0, nil, "无效地址") }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.setValue("DingCode-mac/0.1.3", forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         req.timeoutInterval = 8
@@ -2379,6 +2615,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let url = URL(string: host + "/api/shot/" + enc) else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.setValue("DingCode-mac/0.1.3", forHTTPHeaderField: "User-Agent")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         req.timeoutInterval = 20
         req.httpBody = png
@@ -2944,6 +3181,7 @@ final class AnnoController: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let body = try? JSONSerialization.data(withJSONObject: ["status": status, "project": project]) else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.setValue("DingCode-mac/0.1.3", forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         req.timeoutInterval = 8
